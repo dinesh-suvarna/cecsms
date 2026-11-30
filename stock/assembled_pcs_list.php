@@ -380,7 +380,7 @@ ob_start();
                         <th>Components</th>
                         <th>Vendor / Bill</th>
                         <th>Status</th>
-                        <th>Created</th>
+                        <th>Amount</th>
                         <th class="text-end">Actions</th>
                     </tr>
                 </thead>
@@ -417,8 +417,8 @@ ob_start();
                                         <?= htmlspecialchars($pc['status']) ?>
                                     </span>
                                 </td>
-                                <td class="small text-muted">
-                                    <?= date('d M, Y', strtotime($pc['created_at'])) ?>
+                                <td class="small fw-semibold text-dark">
+                                    <?= ($pc['amount'] !== null && $pc['amount'] !== '') ? '₹' . number_format((float)$pc['amount'], 2) : '<span class="text-muted">-</span>' ?>
                                 </td>
                                 <td class="text-end">
                                     <div class="d-inline-flex gap-1">

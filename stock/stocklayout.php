@@ -269,6 +269,9 @@ if ($role === ROLE_SUPERADMIN) {
                 <a href="../stock/view_stock_details.php" class="nav-link <?= ($current_page == 'view_stock_details.php') ? 'active' : '' ?>">
                     <i class="bi bi-journal-text"></i> View Stock Details
                 </a>
+                <a href="../stock/assembled_pcs.php" class="nav-link <?= in_array($current_page, ['assembled_pcs.php', 'assembled_pcs_list.php'], true) ? 'active' : '' ?>">
+                    <i class="bi bi-pc-display"></i> Assemble PC
+                </a>
                 <a href="../divisions/view_components.php" class="nav-link <?= ($current_page == 'view_components.php') ? 'active' : '' ?>">
                     <i class="bi bi-motherboard"></i> Component Stock
                 </a>

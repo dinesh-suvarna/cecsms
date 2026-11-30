@@ -10,7 +10,7 @@ if (!function_exists('notify')) {
     }
 }
 
-$page_title = "Assemble New PC";
+$page_title = "Assemble PC";
 $page_icon  = "bi-pc-display";
 $admin_id   = $_SESSION['user_id'] ?? null;
 
@@ -273,170 +273,215 @@ ob_start();
 ?>
 
 <style>
-:root {
-    --erp-navy: #173f63;
-    --erp-navy-dark: #102f4a;
-    --erp-muted: #71808f;
-    --erp-border: #dce3e9;
-    --erp-shadow: 0 1px 3px rgba(20, 40, 60, .06);
-}
-
-.erp-page-container {
-    max-width: 1300px;
-    margin: 0 auto;
-    padding: 24px 20px 40px;
-}
-
-.inst-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 16px;
-    padding-bottom: 20px;
-    margin-bottom: 22px;
-    border-bottom: 1px solid var(--erp-border);
-}
-.inst-header-left { display: flex; align-items: center; gap: 14px; }
-.inst-header-icon {
-    width: 48px; height: 48px;
-    display: flex; align-items: center; justify-content: center;
-    background: linear-gradient(135deg, #edf3f8 0%, #e2ecf5 100%);
-    border: 1px solid #cddde9; border-radius: 8px;
-    color: var(--erp-navy); font-size: 1.35rem;
-}
-.inst-header h3 { margin: 0; color: var(--erp-navy-dark); font-size: 1.25rem; font-weight: 700; }
-.inst-header p { margin: 3px 0 0; color: var(--erp-muted); font-size: .8rem; }
-
-.inst-panel {
+/* Enterprise UI Local Overrides & Scaled Font Sizing */
+.stock-form-card {
+    border: 1px solid var(--erp-border, #dce3e9) !important;
     background: #ffffff;
-    border: 1px solid var(--erp-border);
-    border-radius: 8px;
-    box-shadow: var(--erp-shadow);
+    border-radius: 6px !important;
+}
+
+.stock-card-header {
+    background: #f8fafc;
+    border-bottom: 1px solid var(--erp-border, #dce3e9);
+    padding: 0.85rem 1.25rem;
+}
+
+.stock-card-title {
+    font-size: 0.95rem;
+    font-weight: 700;
+    color: var(--erp-navy-dark, #102f4a);
+}
+
+.form-label-erp {
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: #334155;
+    margin-bottom: 0.35rem;
+}
+
+.form-control-erp, .form-select-erp {
+    font-size: 0.9rem !important;
+    padding: 0.5rem 0.75rem;
+    border-radius: 4px;
+    border: 1px solid #cbd5e1;
+    color: #1e293b;
+    transition: all 0.15s ease-in-out;
+}
+
+.form-control-erp:focus, .form-select-erp:focus {
+    border-color: var(--erp-navy, #173f63) !important;
+    box-shadow: 0 0 0 3px rgba(23, 63, 99, 0.1) !important;
+}
+
+.form-control-erp.form-control-sm, .form-select-erp.form-select-sm {
+    font-size: 0.84rem !important;
+    padding: 0.38rem 0.6rem;
+}
+
+.form-control-erp::placeholder, .form-select-erp::placeholder {
+    font-size: 0.72rem;
+    text-transform: lowercase;
+}
+
+.input-group-text-erp {
+    font-size: 0.9rem;
+    background-color: #f8fafc;
+    border: 1px solid #cbd5e1;
+    color: #64748b;
+    font-weight: 600;
 }
 
 .btn-erp-primary {
-    height: 38px; background: var(--erp-navy); border: 1px solid var(--erp-navy);
-    color: #fff; border-radius: 6px !important; font-size: .8rem; font-weight: 600;
-    display: inline-flex; align-items: center; justify-content: center;
+    background-color: var(--erp-navy, #173f63);
+    border-color: var(--erp-navy, #173f63);
+    color: #ffffff;
+    font-size: 0.85rem;
+    font-weight: 600;
+    padding: 0.55rem 1.5rem;
+    border-radius: 4px;
+    transition: all 0.15s ease;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     text-decoration: none;
 }
-.btn-erp-primary:hover { background: var(--erp-navy-dark); color: #fff; }
+
+.btn-erp-primary:hover {
+    background-color: var(--erp-navy-dark, #102f4a);
+    border-color: var(--erp-navy-dark, #102f4a);
+    color: #ffffff;
+}
 
 .btn-erp-outline {
-    height: 38px; border: 1px solid var(--erp-navy); background: #fff;
-    color: var(--erp-navy); border-radius: 6px !important; font-size: .8rem; font-weight: 600;
-    display: inline-flex; align-items: center; justify-content: center;
+    border: 1px solid var(--erp-navy, #173f63);
+    background: #ffffff;
+    color: var(--erp-navy, #173f63);
+    font-size: 0.82rem;
+    font-weight: 600;
+    padding: 0.45rem 0.9rem;
+    border-radius: 4px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     text-decoration: none;
 }
-.btn-erp-outline:hover { background: #edf3f8; color: var(--erp-navy-dark); }
+
+.btn-erp-outline:hover {
+    background: #edf3f8;
+    color: var(--erp-navy-dark, #102f4a);
+}
 
 .btn-erp-cancel {
-    height: 38px; border: 1px solid #c8d2db; background: #fff;
-    color: #596b7a; border-radius: 6px !important; font-size: .8rem; font-weight: 600;
-    display: inline-flex; align-items: center; justify-content: center;
+    border: 1px solid #c8d2db;
+    background: #ffffff;
+    color: #596b7a;
+    font-size: 0.85rem;
+    font-weight: 600;
+    padding: 0.55rem 1.25rem;
+    border-radius: 4px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     text-decoration: none;
 }
-.btn-erp-cancel:hover { background: #f5f7f9; color: #334451; }
+
+.btn-erp-cancel:hover {
+    background: #f5f7f9;
+    color: #334451;
+}
 </style>
 
-<div class="erp-page-container">
+<div class="container-fluid mt-4 px-4">
 
-    <!-- PAGE HEADER -->
-    <div class="inst-header">
-        <div class="inst-header-left">
-            <div class="inst-header-icon">
-                <i class="bi <?= $page_icon ?>"></i>
-            </div>
-            <div>
-                <h3 class="mb-0"><?= htmlspecialchars($page_title) ?></h3>
-                <p>Register custom-built PCs under a Parent Asset ID with individual component serial numbers.</p>
-            </div>
+    <!-- Page Header -->
+    <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3 pb-2 border-bottom">
+        <div>
+            <h4 class="fw-bold mb-1 text-dark" style="font-size: 1.25rem;">
+                <i class="bi <?= $page_icon ?> me-2" style="color: var(--erp-navy, #173f63);"></i><?= htmlspecialchars($page_title) ?>
+            </h4>
+            <p class="text-muted mb-0" style="font-size: 0.85rem;">Register custom-built PCs under a Parent Asset ID with individual component serial numbers.</p>
         </div>
-        <a href="assembled_pcs_list.php" class="btn btn-erp-outline px-3">
-            <i class="bi bi-list-ul me-2"></i>View All Assembled PCs
+        <a href="assembled_pcs_list.php" class="btn btn-erp-outline">
+            <i class="bi bi-list-ul me-1"></i>View All Assembled PCs
             <span class="badge bg-primary ms-2"><?= $totalSavedCount ?></span>
         </a>
     </div>
 
     <?php if (!empty($errorMsg)): ?>
-        <div class="alert alert-danger alert-dismissible fade show rounded-2 shadow-sm mb-4" role="alert">
+        <div class="alert alert-danger alert-dismissible fade show rounded-1 shadow-sm mb-4" style="font-size: 0.88rem;" role="alert">
             <i class="bi bi-exclamation-triangle-fill me-2"></i><?= htmlspecialchars($errorMsg) ?>
             <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
         </div>
     <?php endif; ?>
 
-    <!-- BUILDER FORM -->
-    <div class="inst-panel p-4">
-        <div class="d-flex justify-content-between align-items-center mb-3 pb-2 border-bottom">
-            <div class="fw-bold text-dark">
-                <i class="bi bi-motherboard me-2 text-primary"></i>New Assembled PC Bundle
+    <form method="POST" autocomplete="off" id="assembledPcForm">
+
+        <!-- Section 1: Parent Asset & Model Classification -->
+        <div class="card stock-form-card shadow-sm mb-4">
+            <div class="stock-card-header d-flex justify-content-between align-items-center">
+                <span class="stock-card-title"><i class="bi bi-motherboard me-2"></i>1. Parent Asset &amp; Model Details</span>
             </div>
-            <span class="text-muted small">All serial numbers are validated for uniqueness</span>
-        </div>
+            <div class="card-body p-4">
+                <div class="row g-3">
+                    <div class="col-md-4">
+                        <label class="form-label form-label-erp">Parent Asset ID <span class="text-danger">*</span></label>
+                        <input type="text" name="parent_asset_id" class="form-control form-control-erp text-uppercase fw-bold" placeholder="e.g. ASM-2026-001" value="<?= htmlspecialchars($oldParentTag) ?>" required>
+                    </div>
 
-        <form method="POST" autocomplete="off" id="assembledPcForm">
-            <!-- 1. Parent Asset & Model Info -->
-            <div class="row g-3 mb-3">
-                <div class="col-md-4">
-                    <label class="form-label small fw-semibold text-secondary">Parent Asset ID <span class="text-danger">*</span></label>
-                    <input type="text" name="parent_asset_id" class="form-control form-control-sm text-uppercase fw-bold" placeholder="e.g. ASM-2026-001" value="<?= htmlspecialchars($oldParentTag) ?>" required>
-                </div>
+                    <div class="col-md-4">
+                        <label class="form-label form-label-erp">Catalog Item</label>
+                        <select name="item_master_id" id="asmItemSelect" class="form-select form-select-erp">
+                            <option value="">Select Catalog Item...</option>
+                            <?php foreach ($computerItems as $item): ?>
+                                <option value="<?= $item['id'] ?>" <?= ((string)$item['id'] === (string)$oldItemId) ? 'selected' : '' ?>>
+                                    <?= htmlspecialchars($item['item_name']) ?>
+                                </option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
 
-                <div class="col-md-4">
-                    <label class="form-label small fw-semibold text-secondary">Catalog Item</label>
-                    <select name="item_master_id" id="asmItemSelect" class="form-select form-select-sm">
-                        <option value="">Select Catalog Item...</option>
-                        <?php foreach ($computerItems as $item): ?>
-                            <option value="<?= $item['id'] ?>" <?= ((string)$item['id'] === (string)$oldItemId) ? 'selected' : '' ?>>
-                                <?= htmlspecialchars($item['item_name']) ?>
-                            </option>
-                        <?php endforeach; ?>
-                    </select>
-                </div>
-
-                <div class="col-md-4">
-                    <label class="form-label small fw-semibold text-secondary">Model / Variant</label>
-                    <select name="model_id" id="asmModelSelect" class="form-select form-select-sm">
-                        <option value="">Select Model...</option>
-                        <?php foreach ($modelsList as $m): 
-                            $specSummary = trim(implode(' | ', array_filter([
-                                $m['processor'],
-                                $m['ram'],
-                                trim(($m['storage_size'] ?? '') . ' ' . ($m['storage_type'] ?? ''))
-                            ])));
-                        ?>
-                            <option value="<?= $m['id'] ?>" 
-                                    data-item="<?= $m['item_id'] ?>" 
-                                    data-specs="<?= htmlspecialchars($specSummary) ?>"
-                                    <?= ((string)$m['id'] === (string)$oldModelId) ? 'selected' : '' ?>>
-                                <?= htmlspecialchars($m['model_name']) ?>
-                            </option>
-                        <?php endforeach; ?>
-                    </select>
-                    <div id="modelSpecPreview" class="form-text text-primary fw-medium" style="font-size: 0.72rem;"></div>
-                </div>
-            </div>
-
-            <!-- 2. Component Serial Numbers -->
-            <div class="p-3 bg-light rounded-2 border mb-3">
-                <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
-                    <span class="fw-bold small text-dark">
-                        <i class="bi bi-cpu me-1 text-primary"></i>Bundled Component Serial Numbers <span class="text-danger">*</span>
-                    </span>
-                    <div class="d-flex flex-wrap gap-1">
-                        <button type="button" class="btn btn-outline-primary btn-sm" onclick="addComponentRow('RAM', 'e.g. 8GB DDR4 3200MHz')" style="font-size: 0.75rem;">
-                            <i class="bi bi-memory me-1"></i> + Add RAM
-                        </button>
-                        <button type="button" class="btn btn-outline-primary btn-sm" onclick="addComponentRow('SSD', 'e.g. 512GB NVMe / 1TB SATA')" style="font-size: 0.75rem;">
-                            <i class="bi bi-hdd me-1"></i> + Add Storage (SSD/HDD)
-                        </button>
-                        <button type="button" class="btn btn-outline-secondary btn-sm" onclick="addComponentRow('', 'e.g. 1TB HDD / GT 710 2GB')" style="font-size: 0.75rem;">
-                            <i class="bi bi-plus-circle me-1"></i> + Add Part
-                        </button>
+                    <div class="col-md-4">
+                        <label class="form-label form-label-erp">Model / Variant</label>
+                        <select name="model_id" id="asmModelSelect" class="form-select form-select-erp">
+                            <option value="">Select Model...</option>
+                            <?php foreach ($modelsList as $m): 
+                                $specSummary = trim(implode(' | ', array_filter([
+                                    $m['processor'],
+                                    $m['ram'],
+                                    trim(($m['storage_size'] ?? '') . ' ' . ($m['storage_type'] ?? ''))
+                                ])));
+                            ?>
+                                <option value="<?= $m['id'] ?>" 
+                                        data-item="<?= $m['item_id'] ?>" 
+                                        data-specs="<?= htmlspecialchars($specSummary) ?>"
+                                        <?= ((string)$m['id'] === (string)$oldModelId) ? 'selected' : '' ?>>
+                                    <?= htmlspecialchars($m['model_name']) ?>
+                                </option>
+                            <?php endforeach; ?>
+                        </select>
+                        <div id="modelSpecPreview" class="form-text text-primary fw-medium" style="font-size: 0.72rem;"></div>
                     </div>
                 </div>
+            </div>
+        </div>
 
+        <!-- Section 2: Bundled Component Serial Numbers -->
+        <div class="card stock-form-card shadow-sm mb-4">
+            <div class="stock-card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+                <span class="stock-card-title"><i class="bi bi-cpu me-2"></i>2. Bundled Component Serial Numbers <span class="text-danger">*</span></span>
+                <div class="d-flex flex-wrap gap-1">
+                    <button type="button" class="btn btn-outline-primary btn-sm" onclick="addComponentRow('RAM', 'e.g. 8GB DDR4 3200MHz')" style="font-size: 0.75rem;">
+                        <i class="bi bi-memory me-1"></i> + Add RAM
+                    </button>
+                    <button type="button" class="btn btn-outline-primary btn-sm" onclick="addComponentRow('SSD', 'e.g. 512GB NVMe / 1TB SATA')" style="font-size: 0.75rem;">
+                        <i class="bi bi-hdd me-1"></i> + Add Storage (SSD/HDD)
+                    </button>
+                    <button type="button" class="btn btn-outline-secondary btn-sm" onclick="addComponentRow('', 'e.g. 1TB HDD / GT 710 2GB')" style="font-size: 0.75rem;">
+                        <i class="bi bi-plus-circle me-1"></i> + Add Part
+                    </button>
+                </div>
+            </div>
+            <div class="card-body p-4">
                 <div class="table-responsive">
                     <table class="table table-sm align-middle mb-0 bg-white border rounded-1" id="componentsTable">
                         <thead class="table-light">
@@ -454,16 +499,16 @@ ob_start();
                             ?>
                                 <tr class="comp-row">
                                     <td>
-                                        <input type="text" name="component_type[]" class="form-control form-control-sm comp-type-input" list="componentTypeOptions" value="<?= htmlspecialchars($row['type']) ?>" placeholder="e.g. RAM or SSD" required>
+                                        <input type="text" name="component_type[]" class="form-control form-control-erp form-control-sm comp-type-input" list="componentTypeOptions" value="<?= htmlspecialchars($row['type']) ?>" placeholder="e.g. RAM or SSD" required>
                                     </td>
                                     <td>
-                                        <input type="text" name="component_spec[]" class="form-control form-control-sm comp-spec-input" value="<?= htmlspecialchars($row['spec']) ?>" placeholder="<?= htmlspecialchars($rowPlaceholder) ?>">
+                                        <input type="text" name="component_spec[]" class="form-control form-control-erp form-control-sm comp-spec-input" value="<?= htmlspecialchars($row['spec']) ?>" placeholder="<?= htmlspecialchars($rowPlaceholder) ?>">
                                     </td>
                                     <td>
-                                        <input type="text" name="component_serial[]" class="form-control form-control-sm text-uppercase" value="<?= htmlspecialchars($row['serial']) ?>" placeholder="Enter component S/N" required>
+                                        <input type="text" name="component_serial[]" class="form-control form-control-erp form-control-sm text-uppercase" value="<?= htmlspecialchars($row['serial']) ?>" required>
                                     </td>
                                     <td>
-                                        <input type="date" name="component_warranty[]" class="form-control form-control-sm" value="<?= htmlspecialchars($row['warranty'] ?? '') ?>">
+                                        <input type="date" name="component_warranty[]" class="form-control form-control-erp form-control-sm" value="<?= htmlspecialchars($row['warranty'] ?? '') ?>">
                                     </td>
                                     <td class="text-center">
                                         <button type="button" class="btn btn-outline-danger btn-sm py-0 px-2" onclick="removeComponentRow(this)" title="Remove Row">
@@ -476,71 +521,87 @@ ob_start();
                     </table>
                 </div>
             </div>
+        </div>
 
-            <!-- 3. Optional Purchase & Invoice Info -->
-            <div class="accordion mb-3" id="invoiceAccordion">
-                <div class="accordion-item border rounded-2">
-                    <h2 class="accordion-header">
-                        <button class="accordion-button collapsed py-2 small fw-semibold bg-white text-dark" type="button" data-bs-toggle="collapse" data-bs-target="#invoiceCollapse">
-                            <i class="bi bi-receipt me-2 text-secondary"></i>Purchase, Vendor &amp; Bundle Warranty Details (Optional)
-                        </button>
-                    </h2>
-                    <div id="invoiceCollapse" class="accordion-collapse collapse">
-                        <div class="accordion-body p-3">
-                            <div class="row g-3">
-                                <div class="col-md-3">
-                                    <label class="form-label small fw-semibold text-secondary">Bill No</label>
-                                    <input type="text" name="bill_no" class="form-control form-control-sm" value="<?= htmlspecialchars($oldBillNo) ?>">
-                                </div>
-                                <div class="col-md-3">
-                                    <label class="form-label small fw-semibold text-secondary">Bill Date</label>
-                                    <input type="date" name="bill_date" class="form-control form-control-sm" value="<?= htmlspecialchars($oldBillDate) ?>">
-                                </div>
-                                <div class="col-md-3">
-                                    <label class="form-label small fw-semibold text-secondary">PO Number</label>
-                                    <input type="text" name="po_number" class="form-control form-control-sm" value="<?= htmlspecialchars($oldPoNumber) ?>">
-                                </div>
-                                <div class="col-md-3">
-                                    <label class="form-label small fw-semibold text-secondary">Vendor</label>
-                                    <select name="vendor_id" class="form-select form-select-sm">
-                                        <option value="">Select Vendor...</option>
-                                        <?php foreach ($vendorsList as $v): ?>
-                                            <option value="<?= $v['id'] ?>" <?= ((string)$v['id'] === (string)$oldVendorId) ? 'selected' : '' ?>>
-                                                <?= htmlspecialchars($v['vendor_name']) ?>
-                                            </option>
-                                        <?php endforeach; ?>
-                                    </select>
-                                </div>
-                                <div class="col-md-4">
-                                    <label class="form-label small fw-semibold text-secondary">Total Build Amount (₹)</label>
-                                    <input type="number" step="0.01" name="amount" class="form-control form-control-sm" value="<?= htmlspecialchars((string)$oldAmount) ?>">
-                                </div>
-                                <div class="col-md-4">
-                                    <label class="form-label small fw-semibold text-secondary">Bundle Warranty Upto</label>
-                                    <input type="date" name="warranty_upto" class="form-control form-control-sm" value="<?= htmlspecialchars($oldWarranty) ?>">
-                                </div>
-                                <div class="col-md-4">
-                                    <label class="form-label small fw-semibold text-secondary">Procurement Year</label>
-                                    <select name="procurement_year" class="form-select form-select-sm">
-                                        <?php for ($y = (int)date('Y'); $y >= 2000; $y--): ?>
-                                            <option value="<?= $y ?>" <?= ((string)$y === (string)$oldProcYear) ? 'selected' : '' ?>><?= $y ?></option>
-                                        <?php endfor; ?>
-                                    </select>
-                                </div>
-                            </div>
+        <!-- Section 3: Purchase & Billing Details -->
+        <div class="card stock-form-card shadow-sm mb-4">
+            <div class="stock-card-header">
+                <span class="stock-card-title"><i class="bi bi-file-earmark-text me-2"></i>3. Invoice &amp; Vendor Information</span>
+            </div>
+            <div class="card-body p-4">
+                <div class="row g-3">
+                    <div class="col-md-4">
+                        <label class="form-label form-label-erp">Bill No</label>
+                        <input type="text" name="bill_no" class="form-control form-control-erp" value="<?= htmlspecialchars($oldBillNo) ?>">
+                    </div>
+
+                    <div class="col-md-4">
+                        <label class="form-label form-label-erp">Bill Date</label>
+                        <input type="date" name="bill_date" class="form-control form-control-erp" value="<?= htmlspecialchars($oldBillDate) ?>">
+                    </div>
+
+                    <div class="col-md-4">
+                        <label class="form-label form-label-erp">PO Number</label>
+                        <input type="text" name="po_number" class="form-control form-control-erp" value="<?= htmlspecialchars($oldPoNumber) ?>">
+                    </div>
+
+                    <div class="col-md-4">
+                        <label class="form-label form-label-erp">Vendor</label>
+                        <select name="vendor_id" class="form-select form-select-erp">
+                            <option value="">Select Vendor...</option>
+                            <?php foreach ($vendorsList as $v): ?>
+                                <option value="<?= $v['id'] ?>" <?= ((string)$v['id'] === (string)$oldVendorId) ? 'selected' : '' ?>>
+                                    <?= htmlspecialchars($v['vendor_name']) ?>
+                                </option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+
+                    <div class="col-md-4">
+                        <label class="form-label form-label-erp">Total Build Amount</label>
+                        <div class="input-group">
+                            <span class="input-group-text input-group-text-erp">₹</span>
+                            <input type="number" step="0.01" name="amount" class="form-control form-control-erp border-start-0" value="<?= htmlspecialchars((string)$oldAmount) ?>">
                         </div>
+                    </div>
+
+                    <div class="col-md-4">
+                        <label class="form-label form-label-erp">Bundle Warranty Upto</label>
+                        <input type="date" name="warranty_upto" class="form-control form-control-erp" value="<?= htmlspecialchars($oldWarranty) ?>">
                     </div>
                 </div>
             </div>
+        </div>
 
-            <div class="d-flex justify-content-end gap-2 pt-2 border-top">
-                <a href="assembled_pcs_list.php" class="btn btn-erp-cancel px-3">View Registry</a>
-                <button type="submit" name="save_assembled_pc" class="btn btn-erp-primary px-4">
-                    <i class="bi bi-check2-circle me-1"></i> Save Assembled PC
-                </button>
+        <!-- Section 4: Procurement Year -->
+        <div class="card stock-form-card shadow-sm mb-4">
+            <div class="stock-card-header">
+                <span class="stock-card-title"><i class="bi bi-calendar-event me-2"></i>4. Procurement Year</span>
             </div>
-        </form>
-    </div>
+            <div class="card-body p-4">
+                <div class="row g-3">
+                    <div class="col-md-4">
+                        <label class="form-label form-label-erp">Procurement Year</label>
+                        <select name="procurement_year" class="form-select form-select-erp">
+                            <?php for ($y = (int)date('Y'); $y >= 2000; $y--): ?>
+                                <option value="<?= $y ?>" <?= ((string)$y === (string)$oldProcYear) ? 'selected' : '' ?>><?= $y ?></option>
+                            <?php endfor; ?>
+                        </select>
+                        <div class="form-text text-muted" style="font-size: 0.75rem;">Select the year of procurement.</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Submit Button Area -->
+        <div class="d-flex justify-content-end gap-2 mb-5">
+            <a href="assembled_pcs_list.php" class="btn btn-erp-cancel shadow-sm">View Registry</a>
+            <button type="submit" name="save_assembled_pc" class="btn btn-erp-primary shadow-sm">
+                <i class="bi bi-check2-circle me-1"></i> Save Assembled PC
+            </button>
+        </div>
+
+    </form>
 
 </div>
 
@@ -627,7 +688,7 @@ function filterAsmModels() {
 function updateModelSpecPreview() {
     const opt = asmModelSelect.options[asmModelSelect.selectedIndex];
     if (opt && opt.value && opt.dataset.specs) {
-        specPreview.textContent = 'Template Specs: ' + opt.dataset.specs;
+        specPreview.textContent = 'Specs: ' + opt.dataset.specs;
     } else {
         specPreview.textContent = '';
     }
@@ -640,16 +701,16 @@ function addComponentRow(defaultType = '', specPlaceholder = '') {
     tr.className = 'comp-row';
     tr.innerHTML = `
         <td>
-            <input type="text" name="component_type[]" class="form-control form-control-sm comp-type-input" list="componentTypeOptions" value="${escapeHtml(defaultType)}" placeholder="e.g. RAM or SSD" required>
+            <input type="text" name="component_type[]" class="form-control form-control-erp form-control-sm comp-type-input" list="componentTypeOptions" value="${escapeHtml(defaultType)}" placeholder="e.g. RAM or SSD" required>
         </td>
         <td>
-            <input type="text" name="component_spec[]" class="form-control form-control-sm comp-spec-input" placeholder="${escapeHtml(resolvedPlaceholder)}">
+            <input type="text" name="component_spec[]" class="form-control form-control-erp form-control-sm comp-spec-input" placeholder="${escapeHtml(resolvedPlaceholder)}">
         </td>
         <td>
-            <input type="text" name="component_serial[]" class="form-control form-control-sm text-uppercase" placeholder="Enter component S/N" required>
+            <input type="text" name="component_serial[]" class="form-control form-control-erp form-control-sm text-uppercase" required>
         </td>
         <td>
-            <input type="date" name="component_warranty[]" class="form-control form-control-sm">
+            <input type="date" name="component_warranty[]" class="form-control form-control-erp form-control-sm">
         </td>
         <td class="text-center">
             <button type="button" class="btn btn-outline-danger btn-sm py-0 px-2" onclick="removeComponentRow(this)" title="Remove Row">

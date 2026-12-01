@@ -36,6 +36,9 @@ function getComponentPlaceholder(string $type): string {
         'processor', 'cpu' => 'e.g. Intel Core i5-11400',
         'smps', 'psu' => 'e.g. 450W / 550W PSU',
         'gpu'         => 'e.g. GT 710 2GB',
+        'monitor'     => 'e.g. 21.5" FHD IPS / Dell',
+        'keyboard'    => 'e.g. Wired USB QWERTY / Logitech',
+        'mouse'       => 'e.g. Wired Optical USB / Logitech',
         default       => 'e.g. Spec / Make'
     };
 }
@@ -57,18 +60,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_assembled_pc']))
     $comp_specs      = $_POST['component_spec'] ?? [];
     $comp_serials    = $_POST['component_serial'] ?? [];
     $comp_warranties = $_POST['component_warranty'] ?? [];
-
-    // Preserve old values on validation failure
-    $oldParentTag = $parent_asset_id;
-    $oldItemId    = $item_master_id;
-    $oldModelId   = $model_id;
-    $oldBillNo    = $bill_no;
-    $oldBillDate  = $bill_date;
-    $oldPoNumber  = $po_number;
-    $oldVendorId  = $vendor_id;
-    $oldAmount    = $amount;
-    $oldWarranty  = $warranty_upto;
-    $oldProcYear  = $procurement_year;
 
     $cleanComponents = [];
     $serialList = [];
@@ -106,8 +97,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_assembled_pc']))
         $serialList[] = $serial;
     }
 
+    // Derive Parent Asset ID from Motherboard serial when present
+    foreach ($cleanComponents as $comp) {
+        if (strtolower($comp['type']) === 'motherboard' && $comp['serial'] !== '') {
+            $parent_asset_id = $comp['serial'];
+            break;
+        }
+    }
+
+    // Preserve old values on validation failure
+    $oldParentTag = $parent_asset_id;
+    $oldItemId    = $item_master_id;
+    $oldModelId   = $model_id;
+    $oldBillNo    = $bill_no;
+    $oldBillDate  = $bill_date;
+    $oldPoNumber  = $po_number;
+    $oldVendorId  = $vendor_id;
+    $oldAmount    = $amount;
+    $oldWarranty  = $warranty_upto;
+    $oldProcYear  = $procurement_year;
+
     if (empty($errorMsg) && $parent_asset_id === '') {
-        $errorMsg = "Parent Asset ID is required.";
+        $errorMsg = "Parent Asset ID is required (enter a Motherboard serial number).";
     }
 
     if (empty($errorMsg) && empty($cleanComponents)) {
@@ -267,6 +278,9 @@ $defaultRows = !empty($oldComponents) ? $oldComponents : [
     ['type' => 'SSD',         'spec' => '', 'serial' => '', 'warranty' => '', 'placeholder' => 'e.g. 512GB NVMe / 1TB SATA'],
     ['type' => 'Processor',   'spec' => '', 'serial' => '', 'warranty' => '', 'placeholder' => 'e.g. Intel Core i5-11400'],
     ['type' => 'SMPS',        'spec' => '', 'serial' => '', 'warranty' => '', 'placeholder' => 'e.g. 450W / 550W PSU'],
+    ['type' => 'Monitor',     'spec' => '', 'serial' => '', 'warranty' => '', 'placeholder' => 'e.g. 21.5" FHD IPS / Dell'],
+    ['type' => 'Keyboard',    'spec' => '', 'serial' => '', 'warranty' => '', 'placeholder' => 'e.g. Wired USB QWERTY / Logitech'],
+    ['type' => 'Mouse',       'spec' => '', 'serial' => '', 'warranty' => '', 'placeholder' => 'e.g. Wired Optical USB / Logitech'],
 ];
 
 ob_start();
@@ -311,6 +325,13 @@ ob_start();
 .form-control-erp:focus, .form-select-erp:focus {
     border-color: var(--erp-navy, #173f63) !important;
     box-shadow: 0 0 0 3px rgba(23, 63, 99, 0.1) !important;
+}
+
+.form-control-erp[readonly] {
+    background-color: #f1f5f9 !important;
+    border-color: #e2e8f0;
+    color: #102f4a;
+    cursor: not-allowed;
 }
 
 .form-control-erp.form-control-sm, .form-select-erp.form-select-sm {
@@ -424,8 +445,16 @@ ob_start();
             <div class="card-body p-4">
                 <div class="row g-3">
                     <div class="col-md-4">
-                        <label class="form-label form-label-erp">Parent Asset ID <span class="text-danger">*</span></label>
-                        <input type="text" name="parent_asset_id" class="form-control form-control-erp text-uppercase fw-bold" placeholder="e.g. ASM-2026-001" value="<?= htmlspecialchars($oldParentTag) ?>" required>
+                        <label class="form-label form-label-erp">Parent Asset ID (Motherboard S/N) <span class="text-danger">*</span></label>
+                        <input type="text"
+                               name="parent_asset_id"
+                               id="parentAssetIdInput"
+                               class="form-control form-control-erp text-uppercase fw-bold"
+                               placeholder="auto-filled from motherboard serial number"
+                               value="<?= htmlspecialchars($oldParentTag) ?>"
+                               readonly
+                               required>
+                        <div class="form-text text-muted" style="font-size: 0.72rem;">Synced automatically from Motherboard serial number.</div>
                     </div>
 
                     <div class="col-md-4">
@@ -469,7 +498,15 @@ ob_start();
         <div class="card stock-form-card shadow-sm mb-4">
             <div class="stock-card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
                 <span class="stock-card-title"><i class="bi bi-cpu me-2"></i>2. Bundled Component Serial Numbers <span class="text-danger">*</span></span>
-                <div class="d-flex flex-wrap gap-1">
+                <div class="d-flex flex-wrap align-items-center gap-1">
+                    <button type="button"
+                            id="applyAllWarrantyBtn"
+                            class="btn btn-outline-success btn-sm d-none"
+                            onclick="applyFirstWarrantyToAll()"
+                            style="font-size: 0.75rem;"
+                            title="Copy the first component's warranty date to all components">
+                        <i class="bi bi-calendar-check me-1"></i> Same Warranty for All (<span id="firstWarrantyPreview"></span>)
+                    </button>
                     <button type="button" class="btn btn-outline-primary btn-sm" onclick="addComponentRow('RAM', 'e.g. 8GB DDR4 3200MHz')" style="font-size: 0.75rem;">
                         <i class="bi bi-memory me-1"></i> + Add RAM
                     </button>
@@ -508,7 +545,7 @@ ob_start();
                                         <input type="text" name="component_serial[]" class="form-control form-control-erp form-control-sm text-uppercase" value="<?= htmlspecialchars($row['serial']) ?>" required>
                                     </td>
                                     <td>
-                                        <input type="date" name="component_warranty[]" class="form-control form-control-erp form-control-sm" value="<?= htmlspecialchars($row['warranty'] ?? '') ?>">
+                                        <input type="date" name="component_warranty[]" class="form-control form-control-erp form-control-sm comp-warranty-input" value="<?= htmlspecialchars($row['warranty'] ?? '') ?>">
                                     </td>
                                     <td class="text-center">
                                         <button type="button" class="btn btn-outline-danger btn-sm py-0 px-2" onclick="removeComponentRow(this)" title="Remove Row">
@@ -617,20 +654,23 @@ ob_start();
     <option value="SMPS">
     <option value="GPU">
     <option value="Cooling Fan">
+    <option value="Monitor">
+    <option value="Keyboard">
+    <option value="Mouse">
 </datalist>
 
 <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
 
 <?php if (isset($_SESSION['swal_msg'])): 
-    $type = $_SESSION['swal_type'] === 'danger' ? 'error' : $_SESSION['swal_type'];
+    $type = ($_SESSION['swal_type'] ?? 'info') === 'danger' ? 'error' : ($_SESSION['swal_type'] ?? 'info');
     $msg  = $_SESSION['swal_msg'];
     unset($_SESSION['swal_type'], $_SESSION['swal_msg']);
 ?>
 <script>
     Swal.fire({
-        icon: '<?= $type ?>',
-        title: '<?= ($type === "success" ? "Done!" : "Notice") ?>',
-        text: '<?= htmlspecialchars($msg, ENT_QUOTES) ?>',
+        icon: <?= json_encode($type) ?>,
+        title: <?= json_encode($type === "success" ? "Done!" : "Notice") ?>,
+        text: <?= json_encode($msg) ?>,
         timer: 3000,
         showConfirmButton: false
     });
@@ -638,9 +678,13 @@ ob_start();
 <?php endif; ?>
 
 <script>
-const asmItemSelect  = document.getElementById('asmItemSelect');
-const asmModelSelect = document.getElementById('asmModelSelect');
-const specPreview    = document.getElementById('modelSpecPreview');
+const asmItemSelect        = document.getElementById('asmItemSelect');
+const asmModelSelect       = document.getElementById('asmModelSelect');
+const specPreview          = document.getElementById('modelSpecPreview');
+const parentAssetInput     = document.getElementById('parentAssetIdInput');
+const componentBody        = document.getElementById('componentRowsBody');
+const applyAllWarrantyBtn  = document.getElementById('applyAllWarrantyBtn');
+const firstWarrantyPreview = document.getElementById('firstWarrantyPreview');
 
 function getPlaceholderForType(type) {
     const key = String(type || '').trim().toLowerCase();
@@ -656,9 +700,59 @@ function getPlaceholderForType(type) {
         'cpu':         'e.g. Intel Core i5-11400',
         'smps':        'e.g. 450W / 550W PSU',
         'psu':         'e.g. 450W / 550W PSU',
-        'gpu':         'e.g. GT 710 2GB'
+        'gpu':         'e.g. GT 710 2GB',
+        'monitor':     'e.g. 21.5" FHD IPS / Dell',
+        'keyboard':    'e.g. Wired USB QWERTY / Logitech',
+        'mouse':       'e.g. Wired Optical USB / Logitech'
     };
     return map[key] || 'e.g. Spec / Make';
+}
+
+function getFirstComponentWarranty() {
+    if (!componentBody) return '';
+    const firstWarrantyInput = componentBody.querySelector('input[name="component_warranty[]"]');
+    return firstWarrantyInput ? firstWarrantyInput.value : '';
+}
+
+function updateSameWarrantyOption() {
+    if (!applyAllWarrantyBtn || !firstWarrantyPreview) return;
+    const firstVal = getFirstComponentWarranty();
+    if (firstVal) {
+        firstWarrantyPreview.textContent = firstVal;
+        applyAllWarrantyBtn.classList.remove('d-none');
+    } else {
+        firstWarrantyPreview.textContent = '';
+        applyAllWarrantyBtn.classList.add('d-none');
+    }
+}
+
+function applyFirstWarrantyToAll() {
+    const firstVal = getFirstComponentWarranty();
+    if (!firstVal || !componentBody) return;
+
+    componentBody.querySelectorAll('input[name="component_warranty[]"]').forEach((input) => {
+        input.value = firstVal;
+    });
+    updateSameWarrantyOption();
+}
+
+function syncParentAssetFromMotherboard() {
+    if (!parentAssetInput || !componentBody) return;
+
+    const rows = componentBody.querySelectorAll('tr.comp-row');
+    let mbSerial = '';
+
+    for (const row of rows) {
+        const typeVal   = (row.querySelector('input[name="component_type[]"]')?.value || '').trim().toLowerCase();
+        const serialVal = (row.querySelector('input[name="component_serial[]"]')?.value || '').trim().toUpperCase();
+
+        if (typeVal === 'motherboard' && serialVal !== '') {
+            mbSerial = serialVal;
+            break;
+        }
+    }
+
+    parentAssetInput.value = mbSerial;
 }
 
 function filterAsmModels() {
@@ -710,7 +804,7 @@ function addComponentRow(defaultType = '', specPlaceholder = '') {
             <input type="text" name="component_serial[]" class="form-control form-control-erp form-control-sm text-uppercase" required>
         </td>
         <td>
-            <input type="date" name="component_warranty[]" class="form-control form-control-erp form-control-sm">
+            <input type="date" name="component_warranty[]" class="form-control form-control-erp form-control-sm comp-warranty-input">
         </td>
         <td class="text-center">
             <button type="button" class="btn btn-outline-danger btn-sm py-0 px-2" onclick="removeComponentRow(this)" title="Remove Row">
@@ -730,6 +824,8 @@ function removeComponentRow(btn) {
         return;
     }
     btn.closest('tr').remove();
+    syncParentAssetFromMotherboard();
+    updateSameWarrantyOption();
 }
 
 function escapeHtml(str) {
@@ -743,16 +839,31 @@ function escapeHtml(str) {
 
 document.addEventListener('DOMContentLoaded', () => {
     filterAsmModels();
+    syncParentAssetFromMotherboard();
+    updateSameWarrantyOption();
     asmItemSelect.addEventListener('change', filterAsmModels);
     asmModelSelect.addEventListener('change', updateModelSpecPreview);
 
-    document.getElementById('componentRowsBody').addEventListener('input', function (e) {
-        if (e.target && e.target.classList.contains('comp-type-input')) {
+    componentBody.addEventListener('input', function (e) {
+        if (!e.target) return;
+        if (e.target.classList.contains('comp-type-input')) {
             const row = e.target.closest('tr');
             const specInput = row ? row.querySelector('.comp-spec-input') : null;
             if (specInput) {
                 specInput.placeholder = getPlaceholderForType(e.target.value);
             }
+        }
+        if (e.target.matches('input[name="component_serial[]"], input[name="component_type[]"]')) {
+            syncParentAssetFromMotherboard();
+        }
+        if (e.target.matches('input[name="component_warranty[]"]')) {
+            updateSameWarrantyOption();
+        }
+    });
+
+    componentBody.addEventListener('change', function (e) {
+        if (e.target && e.target.matches('input[name="component_warranty[]"]')) {
+            updateSameWarrantyOption();
         }
     });
 });

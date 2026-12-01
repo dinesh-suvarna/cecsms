@@ -186,6 +186,55 @@ while($row = $result->fetch_assoc()){
 
 $categoriesCount = count($grouped);
 
+/* ================== FETCH ASSEMBLED PCS GROUPED BY MODEL & INVOICE ================== */
+$groupedAssembled = [];
+$assembledPcCount = 0;
+
+$asmSql = "
+    SELECT 
+        ap.id,
+        ap.parent_asset_id,
+        ap.bill_no,
+        ap.bill_date,
+        ap.po_number,
+        ap.amount,
+        ap.warranty_upto,
+        ap.procurement_year,
+        ap.status,
+        im.item_name,
+        m.model_name,
+        v.vendor_name,
+        COUNT(apc.id) AS component_count
+    FROM assembled_pcs ap
+    LEFT JOIN items_master im ON ap.item_master_id = im.id
+    LEFT JOIN item_models m ON ap.model_id = m.id
+    LEFT JOIN vendors v ON ap.vendor_id = v.id
+    LEFT JOIN assembled_pc_components apc ON apc.assembled_pc_id = ap.id
+    GROUP BY ap.id
+    ORDER BY m.model_name ASC, im.item_name ASC, ap.bill_date DESC, ap.id DESC
+";
+$asmRes = $conn->query($asmSql);
+if ($asmRes) {
+    while ($ar = $asmRes->fetch_assoc()) {
+        $assembledPcCount++;
+        $modelLabel = !empty(trim($ar['model_name'] ?? ''))
+            ? trim($ar['model_name'])
+            : (!empty(trim($ar['item_name'] ?? '')) ? trim($ar['item_name']) : 'Assembled PC');
+        $billNo     = !empty($ar['bill_no']) ? $ar['bill_no'] : 'N/A';
+        $vendorName = !empty($ar['vendor_name']) ? $ar['vendor_name'] : 'Unknown Vendor';
+        $billDate   = !empty($ar['bill_date']) ? $ar['bill_date'] : 'N/A';
+        $invKey     = md5($billNo . '_' . $vendorName . '_' . $billDate);
+
+        $groupedAssembled[$modelLabel][$invKey]['meta'] = [
+            'bill_no'     => $billNo,
+            'vendor_name' => $vendorName,
+            'bill_date'   => $billDate,
+            'po_number'   => $ar['po_number'] ?? ''
+        ];
+        $groupedAssembled[$modelLabel][$invKey]['items'][] = $ar;
+    }
+}
+
 ob_start();
 ?>
 
@@ -377,7 +426,7 @@ ob_start();
 /* Tables & Action Buttons */
 .erp-subtable {
     margin-bottom: 0;
-    font-size: 0.84rem; /* Slightly optimized font size */
+    font-size: 0.84rem;
     width: 100%;
     table-layout: auto;
 }
@@ -390,20 +439,20 @@ ob_start();
     text-transform: uppercase;
     letter-spacing: 0.03em;
     border-bottom: 1px solid var(--erp-border);
-    padding: 0.5rem 0.6rem; /* Tighter padding to prevent overflow */
-    white-space: nowrap;     /* Prevent column header text wrapping */
+    padding: 0.5rem 0.6rem;
+    white-space: nowrap;
 }
 
 .erp-subtable td {
-    padding: 0.5rem 0.6rem;  /* Tighter padding to match headers */
+    padding: 0.5rem 0.6rem;
     vertical-align: middle;
 }
 
-.erp-subtable th:nth-child(1), .erp-subtable td:nth-child(1) { width: 35px; text-align: center; } /* # */
-.erp-subtable th:nth-child(3), .erp-subtable td:nth-child(3) { white-space: nowrap; } /* Proc. Year */
+.erp-subtable th:nth-child(1), .erp-subtable td:nth-child(1) { width: 35px; text-align: center; }
+.erp-subtable th:nth-child(3), .erp-subtable td:nth-child(3) { white-space: nowrap; }
 .erp-subtable th:nth-child(4), .erp-subtable td:nth-child(4),
 .erp-subtable th:nth-child(5), .erp-subtable td:nth-child(5),
-.erp-subtable th:nth-child(6), .erp-subtable td:nth-child(6) { white-space: nowrap; } /* Qtys */
+.erp-subtable th:nth-child(6), .erp-subtable td:nth-child(6) { white-space: nowrap; }
 
 .action-btn-erp {
     width: 30px;
@@ -417,6 +466,7 @@ ob_start();
     background: #ffffff;
     font-size: 0.88rem;
     transition: all 0.15s ease;
+    text-decoration: none;
 }
 
 .action-btn-erp:hover {
@@ -506,7 +556,7 @@ ob_start();
             <div class="col-md-5 col-sm-6">
                 <div class="input-group">
                     <span class="input-group-text bg-white border-end-0 pe-1"><i class="bi bi-search text-muted"></i></span>
-                    <input type="text" id="searchInput" class="form-control border-start-0 shadow-none" placeholder="Search serial, bill, PO, or vendor...">
+                    <input type="text" id="searchInput" class="form-control border-start-0 shadow-none" placeholder="Search serial, model, bill, PO, or vendor...">
                     <button id="clearSearchBtn" class="btn btn-outline-secondary border-start-0 border-end border-top border-bottom bg-white text-muted d-none" type="button">
                         <i class="bi bi-x"></i>
                     </button>
@@ -645,7 +695,7 @@ ob_start();
                                                                     <tr>
                                                                         <th style="width: 50px;">#</th>
                                                                         <th>Serial Number / Tracking</th>
-                                                                        <th class="text-center">Proc. Year</th> <!-- <-- Added Column Header -->
+                                                                        <th class="text-center">Proc. Year</th>
                                                                         <th class="text-center">Total Qty</th>
                                                                         <th class="text-center">Dispatched</th>
                                                                         <th class="text-center">Remaining</th>
@@ -783,6 +833,169 @@ ob_start();
             </div>
         <?php endif; ?>
     </div>
+
+    <!-- ASSEMBLED PCS ACCORDION (WITH MODEL SUB-ACCORDIONS & INVOICE SUB-TABLES) -->
+    <?php if (!empty($groupedAssembled)): ?>
+        <div class="accordion-item cat-accordion-card mt-3" id="assembledPcAccordionCard">
+            <h2 class="accordion-header">
+                <button class="accordion-button cat-accordion-btn collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#cat_assembled_pcs">
+                    <div class="d-flex justify-content-between align-items-center w-100 me-3">
+                        <div class="d-flex align-items-center gap-3">
+                            <div class="folder-icon-box">
+                                <i class="bi bi-pc-display"></i>
+                            </div>
+                            <span class="cat-title-text">Assembled PCs</span>
+                        </div>
+                        <div>
+                            <span class="badge badge-cat-count">
+                                <?= $assembledPcCount ?> Items
+                            </span>
+                        </div>
+                    </div>
+                </button>
+            </h2>
+
+            <div id="cat_assembled_pcs" class="accordion-collapse collapse">
+                <div class="accordion-body p-3" style="background: var(--erp-bg-body);">
+                    <div id="asmModelAccordion">
+                        <?php foreach ($groupedAssembled as $modelName => $asmInvoices):
+                            $asmModelId = "asm_model_" . md5($modelName);
+                            $modelTotalQty = 0;
+                            $modelAvailQty = 0;
+
+                            foreach ($asmInvoices as $invData) {
+                                foreach ($invData['items'] as $pc) {
+                                    $modelTotalQty += 1;
+                                    $st = strtolower(trim($pc['status'] ?? 'assembled'));
+                                    if ($st !== 'dispatched' && $st !== 'disposed' && $st !== 'scrapped') {
+                                        $modelAvailQty += 1;
+                                    }
+                                }
+                            }
+                        ?>
+                            <div class="accordion-item item-accordion-card asm-model-card shadow-sm">
+                                <h2 class="accordion-header">
+                                    <button class="accordion-button item-accordion-btn collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#<?= $asmModelId ?>">
+                                        <div class="d-flex justify-content-between align-items-center w-100 me-2">
+                                            <div class="d-flex align-items-center gap-2">
+                                                <i class="bi bi-pc-display text-secondary fs-6"></i>
+                                                <span class="fw-bold text-dark" style="font-size: 0.92rem;"><?= htmlspecialchars(strtoupper($modelName)) ?></span>
+                                            </div>
+                                            <div class="d-flex align-items-center gap-2">
+                                                <span class="badge bg-light text-dark border rounded-pill px-2.5 py-1" style="font-size: 0.78rem;">
+                                                    <?= $modelTotalQty ?> Total
+                                                </span>
+                                                <span class="badge <?= $modelAvailQty > 0 ? 'bg-success-subtle text-success border border-success-subtle' : 'bg-secondary-subtle text-secondary' ?> rounded-pill px-2.5 py-1" style="font-size: 0.78rem;">
+                                                    <?= $modelAvailQty ?> Available
+                                                </span>
+                                            </div>
+                                        </div>
+                                    </button>
+                                </h2>
+
+                                <div id="<?= $asmModelId ?>" class="accordion-collapse collapse">
+                                    <div class="accordion-body p-3 bg-white">
+                                        <?php foreach ($asmInvoices as $invKey => $invData):
+                                            $meta = $invData['meta'];
+                                            $pcItems = $invData['items'];
+                                        ?>
+                                            <div class="invoice-block shadow-sm invoice-card-item asm-invoice-card">
+                                                <div class="invoice-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+                                                    <div class="d-flex flex-wrap align-items-center gap-3">
+                                                        <span><i class="bi bi-file-earmark-text text-secondary me-1"></i><strong>Bill:</strong> <?= htmlspecialchars($meta['bill_no']) ?></span>
+                                                        <span><i class="bi bi-calendar3 text-secondary me-1"></i><strong>Date:</strong> <?= htmlspecialchars($meta['bill_date']) ?></span>
+                                                        <span><i class="bi bi-building text-secondary me-1"></i><strong>Vendor:</strong> <?= htmlspecialchars($meta['vendor_name']) ?></span>
+                                                        <?php if (!empty($meta['po_number'])): ?>
+                                                            <span><i class="bi bi-receipt text-secondary me-1"></i><strong>PO:</strong> <?= htmlspecialchars($meta['po_number']) ?></span>
+                                                        <?php endif; ?>
+                                                    </div>
+                                                    <span class="badge bg-white text-dark border" style="font-size: 0.75rem;">
+                                                        <?= count($pcItems) ?> Batch Record(s)
+                                                    </span>
+                                                </div>
+
+                                                <div class="table-responsive" style="overflow-x: visible;">
+                                                    <table class="table erp-subtable align-middle">
+                                                        <thead>
+                                                            <tr>
+                                                                <th style="width: 50px;">#</th>
+                                                                <th>Serial Number / Tracking</th>
+                                                                <th class="text-center">Proc. Year</th>
+                                                                <th class="text-center">Total Qty</th>
+                                                                <th class="text-center">Dispatched</th>
+                                                                <th class="text-center">Remaining</th>
+                                                                <th class="text-end">Unit Cost</th>
+                                                                <th class="text-center">Status</th>
+                                                                <th class="text-end pe-3">Actions</th>
+                                                            </tr>
+                                                        </thead>
+                                                        <tbody>
+                                                            <?php
+                                                            $pcSl = 1;
+                                                            foreach ($pcItems as $pc):
+                                                                $rawStatus = strtolower(trim($pc['status'] ?? 'assembled'));
+                                                                $dispatchedQty = 0; // Dispatch integration pending
+                                                                if ($rawStatus === 'disposed' || $rawStatus === 'scrapped') {
+                                                                    $remainingQty = 0;
+                                                                    $rowStatus = 'disposed';
+                                                                    $statusLabel = 'Scrapped';
+                                                                    $statusClass = 'bg-dark';
+                                                                } elseif ($rawStatus === 'maintenance' || $rawStatus === 'repair') {
+                                                                    $remainingQty = 0;
+                                                                    $rowStatus = 'maintenance';
+                                                                    $statusLabel = 'Repair';
+                                                                    $statusClass = 'bg-warning text-dark';
+                                                                } else {
+                                                                    $remainingQty = 1;
+                                                                    $rowStatus = 'available';
+                                                                    $statusLabel = 'Available';
+                                                                    $statusClass = 'bg-success';
+                                                                }
+                                                            ?>
+                                                                <tr class="unit-data-row asm-unit-row" data-status="<?= $rowStatus ?>">
+                                                                    <td class="text-muted"><?= $pcSl++ ?></td>
+                                                                    <td class="fw-semibold text-dark">
+                                                                        <span class="text-uppercase font-monospace" style="font-size: 0.9rem;">
+                                                                            <?= htmlspecialchars($pc['parent_asset_id']) ?>
+                                                                        </span>
+                                                                    </td>
+                                                                    <td class="text-center">
+                                                                        <span class="text-dark fw-normal" style="font-size: 0.78rem;">
+                                                                            <?= !empty($pc['procurement_year']) ? htmlspecialchars($pc['procurement_year']) : 'N/A' ?>
+                                                                        </span>
+                                                                    </td>
+                                                                    <td class="text-center fw-semibold"><?= inr(1) ?></td>
+                                                                    <td class="text-center text-danger fw-semibold"><?= inr($dispatchedQty) ?></td>
+                                                                    <td class="text-center text-success fw-semibold"><?= inr($remainingQty) ?></td>
+                                                                    <td class="text-end fw-semibold">₹<?= number_format((float)($pc['amount'] ?? 0), 2) ?></td>
+                                                                    <td class="text-center">
+                                                                        <span class="badge badge-erp <?= $statusClass ?>">
+                                                                            <i class="bi bi-check-circle me-1"></i> <?= htmlspecialchars($statusLabel) ?>
+                                                                        </span>
+                                                                    </td>
+                                                                    <td class="text-end pe-3">
+                                                                        <div class="d-inline-flex gap-1">
+                                                                            <a href="assembled_pcs_list.php?search=<?= urlencode($pc['parent_asset_id']) ?>" class="action-btn-erp" title="View / Manage Bundle">
+                                                                                <i class="bi bi-pencil-square"></i>
+                                                                            </a>
+                                                                        </div>
+                                                                    </td>
+                                                                </tr>
+                                                            <?php endforeach; ?>
+                                                        </tbody>
+                                                    </table>
+                                                </div>
+                                            </div>
+                                        <?php endforeach; ?>
+                                    </div>
+                                </div>
+                            </div>
+                        <?php endforeach; ?>
+                    </div>
+                </div>
+            </div>
+        </div>
+    <?php endif; ?>
 </div>
 
 <?php
@@ -835,9 +1048,11 @@ $(document).ready(function() {
             const rowText = $row.text().toLowerCase();
             const $invoiceHeader = $row.closest('.invoice-card-item').find('.invoice-header');
             const invoiceText = $invoiceHeader.length ? $invoiceHeader.text().toLowerCase() : '';
+            const $modelTitle = $row.closest('.asm-model-card').find('.item-accordion-btn');
+            const modelText = $modelTitle.length ? $modelTitle.text().toLowerCase() : '';
 
             const matchesStatus = (filterVal === 'all' || rowStatus === filterVal);
-            const matchesSearch = (query === "" || rowText.includes(query) || invoiceText.includes(query));
+            const matchesSearch = (query === "" || rowText.includes(query) || invoiceText.includes(query) || modelText.includes(query));
 
             if (matchesStatus && matchesSearch) {
                 $row.removeClass('d-none').show();
@@ -856,7 +1071,7 @@ $(document).ready(function() {
             }
         });
 
-        // Step 3: Filter Item Accordion Cards & Control Collapse States
+        // Step 3: Filter Item / Model Accordion Cards & Control Collapse States
         $('.item-accordion-card').each(function() {
             const $itemCard = $(this);
             const visibleInvoices = $itemCard.find('.invoice-card-item:not(.d-none)').length;

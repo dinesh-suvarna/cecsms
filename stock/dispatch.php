@@ -44,19 +44,39 @@ $stocks = $conn->query("
     ORDER BY im.category ASC, im.item_name ASC, mdl.model_name ASC
 ");
 
+/* Fetch available Assembled PCs (parent_asset_id = Motherboard S/N) */
+$assembledPcs = $conn->query("
+    SELECT
+        ap.id,
+        ap.model_id,
+        ap.parent_asset_id,
+        COALESCE(im.item_name, 'Assembled PC') AS item_name,
+        COALESCE(im.category, 'Assembled PCs') AS category,
+        COALESCE(mdl.model_name, 'Standard') AS model_name,
+        ap.status
+    FROM assembled_pcs ap
+    LEFT JOIN items_master im ON ap.item_master_id = im.id
+    LEFT JOIN item_models mdl ON ap.model_id = mdl.id
+    WHERE ap.status = 'assembled'
+      AND ap.parent_asset_id IS NOT NULL
+      AND TRIM(ap.parent_asset_id) != ''
+    ORDER BY category ASC, item_name ASC, model_name ASC, ap.parent_asset_id ASC
+");
+
 $error = "";
 $success = "";
 
 if(isset($_POST['submit'])){
-    $institution = (int)$_POST['institution_id'];
-    $division    = (int)$_POST['division_id'];
-    $unit        = (int)$_POST['unit_id'];
-    $date        = $_POST['dispatch_date'];
-    $remarks     = trim($_POST['remarks'] ?? '');
-    $stock_ids   = $_POST['stock_ids'] ?? [];
-    $bulk_qty    = $_POST['bulk_qty'] ?? [];
+    $institution      = (int)$_POST['institution_id'];
+    $division         = (int)$_POST['division_id'];
+    $unit             = (int)$_POST['unit_id'];
+    $date             = $_POST['dispatch_date'];
+    $remarks          = trim($_POST['remarks'] ?? '');
+    $stock_ids        = $_POST['stock_ids'] ?? [];
+    $assembled_pc_ids = $_POST['assembled_pc_ids'] ?? [];
+    $bulk_qty         = $_POST['bulk_qty'] ?? [];
 
-    if(empty($stock_ids) && empty($bulk_qty)){
+    if(empty($stock_ids) && empty($assembled_pc_ids) && empty($bulk_qty)){
         notify("warning", "Select at least one item");
         header("Location: " . $_SERVER['PHP_SELF']);
         exit;
@@ -72,16 +92,28 @@ if(isset($_POST['submit'])){
             $stmt1->close();
 
             $updateSerial = $conn->prepare("UPDATE stock_details SET status='dispatched' WHERE id=? AND status='available'");
+            $updateAssembled = $conn->prepare("UPDATE assembled_pcs SET status='dispatched' WHERE id=? AND status='assembled'");
             $updateBulk   = $conn->prepare("UPDATE stock_details SET quantity = quantity - ? WHERE id=? AND quantity >= ?");
             $insertDetails = $conn->prepare("INSERT INTO dispatch_details (dispatch_id, stock_detail_id, quantity) VALUES (?, ?, ?)");
 
             foreach($stock_ids as $sid){
                 $sid = (int)$sid;
+                if($sid <= 0) continue;
                 $updateSerial->bind_param("i",$sid);
                 $updateSerial->execute();
                 $qty = 1;
                 $insertDetails->bind_param("iii",$dispatch_id,$sid,$qty);
                 $insertDetails->execute();
+            }
+
+            foreach($assembled_pc_ids as $apid){
+                $apid = (int)$apid;
+                if($apid <= 0) continue;
+                $updateAssembled->bind_param("i", $apid);
+                $updateAssembled->execute();
+                if($updateAssembled->affected_rows === 0){
+                    throw new Exception("Assembled PC #{$apid} is no longer available for dispatch.");
+                }
             }
 
             foreach($bulk_qty as $sid => $qty){
@@ -94,6 +126,7 @@ if(isset($_POST['submit'])){
             }
 
             $updateSerial->close();
+            $updateAssembled->close();
             $updateBulk->close();
             $insertDetails->close();
             
@@ -113,7 +146,7 @@ if(isset($_POST['submit'])){
 if (!function_exists('getCategoryIcon')) {
     function getCategoryIcon(string $category): string {
         $cat = strtolower(trim($category));
-        if (str_contains($cat, 'computer') || str_contains($cat, 'pc') || str_contains($cat, 'laptop')) {
+        if (str_contains($cat, 'computer') || str_contains($cat, 'pc') || str_contains($cat, 'laptop') || str_contains($cat, 'assembled')) {
             return 'bi-pc-display';
         } elseif (str_contains($cat, 'accessory') || str_contains($cat, 'peripherals')) {
             return 'bi-keyboard';
@@ -135,11 +168,9 @@ if (!function_exists('getItemDetailIcon')) {
         $name = strtolower(trim($itemName ?? ''));
         $cat  = strtolower(trim($category ?? ''));
 
-        // Remove spaces, hyphens, underscores to match variations like "ip com", "access point", etc.
         $cleanName = str_replace([' ', '-', '_'], '', $name);
 
         switch (true) {
-            // 1. HIGH-PRIORITY SPECIFIC ITEM MATCHES
             case (
                 str_contains($cleanName, 'accesspoint') || 
                 str_contains($cleanName, 'ipcom') || 
@@ -156,7 +187,7 @@ if (!function_exists('getItemDetailIcon')) {
             case (str_contains($name, 'router')):
                 return 'bi-router';
 
-            case (str_contains($name, 'computer') || str_contains($name, 'desktop')):
+            case (str_contains($name, 'computer') || str_contains($name, 'desktop') || str_contains($name, 'assembled')):
                 return 'bi-pc-display';
 
             case (str_contains($name, 'laptop')):
@@ -192,8 +223,7 @@ if (!function_exists('getItemDetailIcon')) {
             case (str_contains($name, 'camera') || str_contains($name, 'cctv')):
                 return 'bi-camera-video';
 
-            // 2. CATEGORY FALLBACKS 
-            case (str_contains($cat, 'computer')):
+            case (str_contains($cat, 'computer') || str_contains($cat, 'assembled')):
                 return 'bi-pc-display';
 
             case (str_contains($cat, 'network')):
@@ -224,7 +254,7 @@ ob_start();
     --erp-blue-bg: #dbeafe;
     --erp-blue-text: #1d4ed8;
     --erp-text-muted: #64748b;
-
+}
 
 .stock-page-wrapper {
     padding: 0.5rem 1.25rem 2rem 1.25rem;
@@ -283,7 +313,6 @@ ob_start();
     margin-bottom: 0.35rem;
 }
 
-/* DYNAMIC AUTO-RESIZE SELECTS (From reports.php logic) */
 .erp-card .auto-resize-select {
     font-size: 0.88rem !important;
     border-color: #cbd5e1;
@@ -352,28 +381,44 @@ ob_start();
 
 .serial-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
-    gap: 8px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
     width: 100%;
 }
 
+@media (max-width: 575.98px) {
+    .serial-grid {
+        grid-template-columns: 1fr;
+    }
+}
+
 .btn-hardware {
-    min-height: 36px;
+    min-height: 40px;
+    height: auto;
     display: flex;
     align-items: center;
     justify-content: flex-start;
+    gap: 8px;
     width: 100%;
-    padding: 5px 8px;
-    font-size: 0.78rem;
+    padding: 8px 12px;
+    font-size: 0.8rem;
     font-weight: 600;
-    border-radius: 6px; 
+    border-radius: 8px;
     border: 1px solid #cbd5e1;
     background: #ffffff;
     color: #334155;
+    text-align: left;
     transition: all 0.15s ease;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+}
+
+.btn-hardware span {
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    word-break: break-word;
 }
 
 .btn-hardware:hover {
@@ -443,7 +488,7 @@ ob_start();
             </div>
             <div>
                 <h4 class="page-header-title m-0"><?= $page_title ?></h4>
-                <p class="text-muted m-0" style="font-size: 0.85rem;">Select destination details and add available items to the dispatch queue.</p>
+                <p class="text-muted m-0" style="font-size: 0.85rem;">Select destination details and add available items or assembled PCs to the dispatch queue.</p>
             </div>
         </div>
     </div>
@@ -456,8 +501,8 @@ ob_start();
                 <h5 class="erp-card-title">Dispatch Destination & Details</h5>
             </div>
             <div class="erp-card-body">
-                <?php if($error): ?><div class="alert alert-danger py-2" style="font-size:0.88rem;"><?= $error ?></div><?php endif; ?>
-                <?php if($success): ?><div class="alert alert-success py-2" style="font-size:0.88rem;"><?= $success ?></div><?php endif; ?>
+                <?php if($error): ?><div class="alert alert-danger py-2" style="font-size:0.88rem;"><?= htmlspecialchars($error) ?></div><?php endif; ?>
+                <?php if($success): ?><div class="alert alert-success py-2" style="font-size:0.88rem;"><?= htmlspecialchars($success) ?></div><?php endif; ?>
                 
                 <div class="row g-3 align-items-end">
                     <div class="col-auto">
@@ -508,11 +553,33 @@ ob_start();
                         <div class="inventory-source">
                             <?php
                             $grouped = [];
-                            $stocks->data_seek(0);
-                            while($row = $stocks->fetch_assoc()){
-                                $rem = $row['quantity'] - $row['dispatched_qty'];
-                                if($rem <= 0) continue;
-                                $grouped[$row['category']][$row['item_name']][$row['model_name'] ?: 'Standard'][] = $row;
+                            if ($stocks) {
+                                $stocks->data_seek(0);
+                                while($row = $stocks->fetch_assoc()){
+                                    $rem = $row['quantity'] - $row['dispatched_qty'];
+                                    if($rem <= 0) continue;
+                                    $row['_source'] = 'stock';
+                                    $row['_key']    = 'stk-' . (int)$row['id'];
+                                    $grouped[$row['category']][$row['item_name']][$row['model_name'] ?: 'Standard'][] = $row;
+                                }
+                            }
+
+                            if ($assembledPcs) {
+                                while($pc = $assembledPcs->fetch_assoc()){
+                                    $parentSn = trim((string)$pc['parent_asset_id']);
+                                    if ($parentSn === '') continue;
+                                    $modelLabel = trim((string)($pc['model_name'] ?? '')) ?: 'Standard';
+                                    $grouped[$pc['category']][$pc['item_name']][$pc['model_name'] ?: 'Standard'][] = [
+                                        'id'            => (int)$pc['id'],
+                                        'model_id'      => (int)($pc['model_id'] ?? 0),
+                                        'model_name'    => $modelLabel,
+                                        'serial_number' => $parentSn,
+                                        'quantity'      => 1,
+                                        'dispatched_qty'=> 0,
+                                        '_source'       => 'assembled',
+                                        '_key'          => 'asm-' . (int)$pc['id'],
+                                    ];
+                                }
                             }
 
                             $cat_idx = 0;
@@ -571,18 +638,24 @@ ob_start();
                                                                             <?php foreach($units as $u): 
                                                                                 $available = $u['quantity'] - $u['dispatched_qty']; 
                                                                                 if($available <= 0) continue;
+                                                                                $isAssembled = (($u['_source'] ?? 'stock') === 'assembled');
+                                                                                $displayLabel = $u['serial_number'] ?: "QTY: $available";
                                                                             ?>
-                                                                                <button type="button" 
-                                                                                    id="btn-stock-<?= $u['id'] ?>"
-                                                                                    class="btn btn-hardware btn-add-item" 
-                                                                                    data-id="<?= $u['id'] ?>" 
+                                                                                <button type="button"
+                                                                                    id="btn-<?= htmlspecialchars($u['_key']) ?>"
+                                                                                    class="btn btn-hardware btn-add-item"
+                                                                                    data-key="<?= htmlspecialchars($u['_key']) ?>"
+                                                                                    data-source="<?= $isAssembled ? 'assembled' : 'stock' ?>"
+                                                                                    data-id="<?= (int)$u['id'] ?>"
+                                                                                    data-model-id="<?= (int)($u['model_id'] ?? 0) ?>"
+                                                                                    data-model-name="<?= htmlspecialchars($u['model_name'] ?? '') ?>"
                                                                                     data-name="<?= htmlspecialchars($itemName) ?>"
-                                                                                    data-serial="<?= $u['serial_number'] ?: 'BULK' ?>"
-                                                                                    data-type="<?= $u['serial_number'] ? 'serial' : 'bulk' ?>"
-                                                                                    data-max="<?= $available ?>">
-                                                                                    
-                                                                                    <i class="bi <?= $itemIcon ?> me-1 text-secondary"></i>
-                                                                                    <?= $u['serial_number'] ?: "QTY: $available" ?>
+                                                                                    data-serial="<?= htmlspecialchars($u['serial_number'] ?: 'BULK') ?>"
+                                                                                    data-type="<?= ($isAssembled || $u['serial_number']) ? 'serial' : 'bulk' ?>"
+                                                                                    data-max="<?= (int)$available ?>"
+                                                                                    title="<?= htmlspecialchars($displayLabel) ?>">
+                                                                                    <i class="bi <?= $itemIcon ?> text-secondary flex-shrink-0"></i>
+                                                                                    <span><?= htmlspecialchars($displayLabel) ?></span>
                                                                                 </button>
                                                                             <?php endforeach; ?>
                                                                         </div>
@@ -647,7 +720,6 @@ ob_start();
 </div>
 
 <script>
-// --- AUTO RESIZE SELECT LOGIC (EXACT MATCH FROM reports.php) ---
 function autoResizeSelect(selectElement) {
     if (!selectElement) return;
 
@@ -681,7 +753,6 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 });
 
-// Accordion Search Script
 document.getElementById('stockSearch').addEventListener('keyup', function() {
     let filter = this.value.toLowerCase().trim();
     
@@ -752,7 +823,6 @@ institutionSelect.addEventListener("change", function(){
             unitSelect.innerHTML += `<option value="${unit.id}" title="${unit.code}->${unit.name}">${unit.code}->${unit.name}</option>`; 
         });
         
-        // Recalculate dynamic width after population
         autoResizeSelect(divisionSelect);
         autoResizeSelect(unitSelect);
     });
@@ -765,29 +835,42 @@ divisionSelect.addEventListener("change", function(){
             unitSelect.innerHTML += `<option value="${unit.id}" title="${unit.code}->${unit.name}">${unit.code}->${unit.name}</option>`; 
         });
 
-        // Recalculate dynamic width after population
         autoResizeSelect(unitSelect);
     });
 });
 
-// Dynamic Dispatch Queue Logic
+function escapeHtml(str) {
+    return String(str ?? '').replace(/[&<>"']/g, m => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[m]));
+}
+
 document.querySelectorAll('.btn-add-item').forEach(btn => {
     btn.addEventListener('click', function() {
         const d = this.dataset;
         const body = document.getElementById('dispatchBody');
         const empty = document.getElementById('emptyMsg');
+        const rowKey = d.key || ((d.source === 'assembled' ? 'asm-' : 'stk-') + d.id);
+        const inputName = (d.source === 'assembled') ? 'assembled_pc_ids[]' : 'stock_ids[]';
 
         this.classList.add('item-hidden');
         if(empty) empty.remove();
 
         const row = document.createElement('tr');
-        row.id = "queue-row-" + d.id;
+        row.id = "queue-row-" + rowKey;
+        const modelBadge = (d.source === 'assembled' && d.modelName)
+            ? `<span class="badge bg-info-subtle text-dark border mt-1" style="font-size:0.7rem;">${escapeHtml(d.modelName)}</span>`
+            : '';
+
         row.innerHTML = `
-            <td><div class="fw-semibold text-dark" style="font-size:0.88rem;">${d.name}</div></td>
+            <td>
+                <div class="fw-semibold text-dark" style="font-size:0.88rem;">${escapeHtml(d.name)}</div>
+                ${modelBadge}
+            </td>
             <td><span class="badge badge-erp bg-light text-dark border font-monospace">${d.serial}</span></td>
             <td>
                 ${d.type === 'serial' 
-                    ? `<input type="hidden" name="stock_ids[]" value="${d.id}"> <span class="badge badge-erp bg-primary-subtle text-primary border border-primary-subtle">1 Unit</span>` 
+                    ? `<input type="hidden" name="${inputName}" value="${d.id}"> <span class="badge badge-erp bg-primary-subtle text-primary border border-primary-subtle">1 Unit</span>` 
                     : `<div class="input-group input-group-sm">
                         <input type="number" name="bulk_qty[${d.id}]" class="form-control" value="1" min="1" max="${d.max}">
                         <span class="input-group-text bg-light">/ ${d.max}</span>
@@ -795,7 +878,7 @@ document.querySelectorAll('.btn-add-item').forEach(btn => {
                 }
             </td>
             <td class="text-end pe-3">
-                <button type="button" class="btn btn-sm btn-outline-danger border-0 p-1 remove-row" data-id="${d.id}" title="Remove Item">
+                <button type="button" class="btn btn-sm btn-outline-danger border-0 p-1 remove-row" data-key="${rowKey}" title="Remove Item">
                     <i class="bi bi-trash3 fs-6"></i>
                 </button>
             </td>
@@ -804,7 +887,7 @@ document.querySelectorAll('.btn-add-item').forEach(btn => {
         updateUI();
 
         row.querySelector('.remove-row').addEventListener('click', function() {
-            const originalBtn = document.getElementById('btn-stock-' + this.dataset.id);
+            const originalBtn = document.getElementById('btn-' + this.dataset.key);
             if(originalBtn) originalBtn.classList.remove('item-hidden');
             row.remove();
             updateUI();

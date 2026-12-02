@@ -205,7 +205,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
 
                 $seenParentsInBatch = [];
-                $seenSerialsInBatch = [];
+                $seenSerialsByTypeInBatch = [];
                 $parsedRows = [];
                 $lineNum = 1;
 
@@ -232,7 +232,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         if ($serialVal === '') {
                             continue;
                         }
-                        if (isset($existingSerials[$serialVal]) || isset($seenSerialsInBatch[$serialVal])) {
+                        if (
+                            isset($existingSerials[$serialVal]) ||
+                            isset($seenSerialsByTypeInBatch[$compType][$serialVal])
+                        ) {
                             $rowErrors[] = "Duplicate {$compType} serial '{$serialVal}'.";
                             continue;
                         }
@@ -295,7 +298,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         $seenParentsInBatch[$mbSerial] = true;
                     }
                     foreach ($rowComponents as $rc) {
-                        $seenSerialsInBatch[$rc['serial_number']] = true;
+                        $seenSerialsByTypeInBatch[$rc['component_type']][$rc['serial_number']] = true;
                     }
 
                     $record = [
@@ -491,7 +494,7 @@ ob_start();
                     <select name="model_id" id="modelSelect" class="form-select" required>
                         <option value="">-- Select Model Variant --</option>
                         <?php foreach ($modelsList as $mod): ?>
-                            <option value="<?= (int)$mod['id'] ?>" data-item-id="<?= (int)($mod['item_master_id'] ?? 0) ?>" <?= (($_POST['model_id'] ?? '') == $mod['id']) ? 'selected' : '' ?>>
+                            <option value="<?= (int)$mod['id'] ?>" data-item-id="<?= (int)($mod['item_id'] ?? 0) ?>" <?= (($_POST['model_id'] ?? '') == $mod['id']) ? 'selected' : '' ?>>
                                 <?= htmlspecialchars($mod['model_name']) ?>
                             </option>
                         <?php endforeach; ?>

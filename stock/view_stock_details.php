@@ -217,6 +217,15 @@ $asmRes = $conn->query($asmSql);
 if ($asmRes) {
     while ($ar = $asmRes->fetch_assoc()) {
         $assembledPcCount++;
+        $st = strtolower(trim($ar['status'] ?? 'assembled'));
+
+        // Wire Assembled PCs into top KPI cards
+        $totalUnitsCount += 1;
+        $totalSerialCount += 1;
+        if ($st !== 'dispatched' && $st !== 'disposed' && $st !== 'scrapped' && $st !== 'maintenance' && $st !== 'repair') {
+            $totalAvailableUnits += 1;
+        }
+
         $modelLabel = !empty(trim($ar['model_name'] ?? ''))
             ? trim($ar['model_name'])
             : (!empty(trim($ar['item_name'] ?? '')) ? trim($ar['item_name']) : 'Assembled PC');
@@ -934,22 +943,34 @@ ob_start();
                                                             $pcSl = 1;
                                                             foreach ($pcItems as $pc):
                                                                 $rawStatus = strtolower(trim($pc['status'] ?? 'assembled'));
-                                                                $dispatchedQty = 0; // Dispatch integration pending
-                                                                if ($rawStatus === 'disposed' || $rawStatus === 'scrapped') {
-                                                                    $remainingQty = 0;
-                                                                    $rowStatus = 'disposed';
-                                                                    $statusLabel = 'Scrapped';
-                                                                    $statusClass = 'bg-dark';
+                                                                if ($rawStatus === 'dispatched') {
+                                                                    $dispatchedQty = 1;
+                                                                    $remainingQty  = 0;
+                                                                    $rowStatus     = 'dispatched';
+                                                                    $statusLabel   = 'Dispatched';
+                                                                    $statusClass   = 'bg-danger';
+                                                                    $statusIcon    = 'bi-truck';
+                                                                } elseif ($rawStatus === 'disposed' || $rawStatus === 'scrapped') {
+                                                                    $dispatchedQty = 0;
+                                                                    $remainingQty  = 0;
+                                                                    $rowStatus     = 'disposed';
+                                                                    $statusLabel   = 'Scrapped';
+                                                                    $statusClass   = 'bg-dark';
+                                                                    $statusIcon    = 'bi-trash3';
                                                                 } elseif ($rawStatus === 'maintenance' || $rawStatus === 'repair') {
-                                                                    $remainingQty = 0;
-                                                                    $rowStatus = 'maintenance';
-                                                                    $statusLabel = 'Repair';
-                                                                    $statusClass = 'bg-warning text-dark';
+                                                                    $dispatchedQty = 0;
+                                                                    $remainingQty  = 0;
+                                                                    $rowStatus     = 'maintenance';
+                                                                    $statusLabel   = 'Repair';
+                                                                    $statusClass   = 'bg-warning text-dark';
+                                                                    $statusIcon    = 'bi-tools';
                                                                 } else {
-                                                                    $remainingQty = 1;
-                                                                    $rowStatus = 'available';
-                                                                    $statusLabel = 'Available';
-                                                                    $statusClass = 'bg-success';
+                                                                    $dispatchedQty = 0;
+                                                                    $remainingQty  = 1;
+                                                                    $rowStatus     = 'available';
+                                                                    $statusLabel   = 'Available';
+                                                                    $statusClass   = 'bg-success';
+                                                                    $statusIcon    = 'bi-check-circle';
                                                                 }
                                                             ?>
                                                                 <tr class="unit-data-row asm-unit-row" data-status="<?= $rowStatus ?>">
@@ -970,7 +991,7 @@ ob_start();
                                                                     <td class="text-end fw-semibold">₹<?= number_format((float)($pc['amount'] ?? 0), 2) ?></td>
                                                                     <td class="text-center">
                                                                         <span class="badge badge-erp <?= $statusClass ?>">
-                                                                            <i class="bi bi-check-circle me-1"></i> <?= htmlspecialchars($statusLabel) ?>
+                                                                            <i class="bi <?= $statusIcon ?> me-1"></i> <?= htmlspecialchars($statusLabel) ?>
                                                                         </span>
                                                                     </td>
                                                                     <td class="text-end pe-3">

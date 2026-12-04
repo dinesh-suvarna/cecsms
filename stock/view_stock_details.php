@@ -1024,7 +1024,8 @@ ob_start();
                                                                     </td>
                                                                     <td class="text-end pe-3">
                                                                         <div class="d-inline-flex gap-1">
-                                                                            <a href="assembled_pcs_list.php?search=<?= urlencode($pc['parent_asset_id']) ?>" class="action-btn-erp" title="View / Manage Bundle">
+                                                                            <?php $enc_asm_id = encrypt_id((int)$pc['id']); ?>
+                                                                            <a href="edit_assembled_pc.php?id=<?= urlencode($enc_asm_id) ?>&return_to=stock_details&assembled_id=<?= urlencode($enc_asm_id) ?>" class="action-btn-erp" title="Edit Assembled PC">
                                                                                 <i class="bi bi-pencil-square"></i>
                                                                             </a>
                                                                         </div>

@@ -92,7 +92,7 @@ if(isset($_POST['submit'])){
             $stmt1->close();
 
             $updateSerial = $conn->prepare("UPDATE stock_details SET status='dispatched' WHERE id=? AND status='available'");
-            $updateAssembled = $conn->prepare("UPDATE assembled_pcs SET status='dispatched' WHERE id=? AND status='assembled'");
+            // $updateAssembled = $conn->prepare("UPDATE assembled_pcs SET status='dispatched' WHERE id=? AND status='assembled'");
             $updateBulk   = $conn->prepare("UPDATE stock_details SET quantity = quantity - ? WHERE id=? AND quantity >= ?");
             $insertDetails = $conn->prepare("INSERT INTO dispatch_details (dispatch_id, stock_detail_id, quantity) VALUES (?, ?, ?)");
 
@@ -106,15 +106,31 @@ if(isset($_POST['submit'])){
                 $insertDetails->execute();
             }
 
-            foreach($assembled_pc_ids as $apid){
+            $updateAssembled = $conn->prepare("
+                UPDATE assembled_pcs
+                SET status = 'dispatched', dispatch_id = ?
+                WHERE id = ? AND status = 'assembled'
+            ");
+            $insertAssembledDetails = $conn->prepare("
+                INSERT INTO dispatch_details (dispatch_id, assembled_pc_id, quantity)
+                VALUES (?, ?, 1)
+            ");
+
+            foreach ($assembled_pc_ids as $apid) {
                 $apid = (int)$apid;
-                if($apid <= 0) continue;
-                $updateAssembled->bind_param("i", $apid);
+                if ($apid <= 0) continue;
+
+                $updateAssembled->bind_param("ii", $dispatch_id, $apid);
                 $updateAssembled->execute();
-                if($updateAssembled->affected_rows === 0){
+                if ($updateAssembled->affected_rows === 0) {
                     throw new Exception("Assembled PC #{$apid} is no longer available for dispatch.");
                 }
+
+                $insertAssembledDetails->bind_param("ii", $dispatch_id, $apid);
+                $insertAssembledDetails->execute();
             }
+
+            $insertAssembledDetails->close();
 
             foreach($bulk_qty as $sid => $qty){
                 $sid = (int)$sid;

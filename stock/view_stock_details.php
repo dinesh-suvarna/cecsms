@@ -5,6 +5,26 @@ require_once __DIR__ . "/../includes/functions.php";
 $page_title = "View Stock Details";
 $page_icon  = "bi-clipboard-data";
 
+/* ---------- DECRYPT DEEP-LINK PARAMETERS ---------- */
+$highlight_id = 0;
+$assembled_id = 0;
+
+if (!empty($_GET['highlight_id'])) {
+    $decrypted = decrypt_id($_GET['highlight_id']);
+
+    $highlight_id = ($decrypted !== false && ctype_digit($decrypted))
+        ? (int)$decrypted
+        : 0;
+}
+
+if (!empty($_GET['assembled_id'])) {
+    $decrypted = decrypt_id($_GET['assembled_id']);
+
+    $assembled_id = ($decrypted !== false && ctype_digit($decrypted))
+        ? (int)$decrypted
+        : 0;
+}
+
 /* ---------- HELPER: DYNAMIC CATEGORY & ITEM ICONS ---------- */
 if (!function_exists('getCategoryIcon')) {
     function getCategoryIcon(string $category): string {
@@ -973,7 +993,7 @@ ob_start();
                                                                     $statusIcon    = 'bi-check-circle';
                                                                 }
                                                             ?>
-                                                                <tr class="unit-data-row asm-unit-row" data-status="<?= $rowStatus ?>">
+                                                                <tr id="row-asm-<?= (int)$pc['id'] ?>" class="unit-data-row asm-unit-row" data-status="<?= $rowStatus ?>">
                                                                     <td class="text-muted"><?= $pcSl++ ?></td>
                                                                     <td class="fw-semibold text-dark">
                                                                         <span class="text-uppercase font-monospace" style="font-size: 0.9rem;">
@@ -990,9 +1010,17 @@ ob_start();
                                                                     <td class="text-center text-success fw-semibold"><?= inr($remainingQty) ?></td>
                                                                     <td class="text-end fw-semibold">₹<?= number_format((float)($pc['amount'] ?? 0), 2) ?></td>
                                                                     <td class="text-center">
-                                                                        <span class="badge badge-erp <?= $statusClass ?>">
-                                                                            <i class="bi <?= $statusIcon ?> me-1"></i> <?= htmlspecialchars($statusLabel) ?>
-                                                                        </span>
+                                                                        <?php if ($rowStatus === 'dispatched'): ?>
+                                                                            <a href="dispatch_report.php?assembled_id=<?= urlencode(encrypt_id((int)$pc['id'])) ?>"
+                                                                            class="badge badge-erp bg-danger text-decoration-none">
+                                                                                <i class="bi bi-truck me-1"></i> Dispatched
+                                                                            </a>
+                                                                        <?php else: ?>
+                                                                            <span class="badge badge-erp <?= $statusClass ?>">
+                                                                                <i class="bi <?= $statusIcon ?> me-1"></i>
+                                                                                <?= htmlspecialchars($statusLabel) ?>
+                                                                            </span>
+                                                                        <?php endif; ?>
                                                                     </td>
                                                                     <td class="text-end pe-3">
                                                                         <div class="d-inline-flex gap-1">
@@ -1175,24 +1203,64 @@ $(document).ready(function() {
     });
 
     // Deep-Link Highlight Handler
-    const urlParams = new URLSearchParams(window.location.search);
-    const highlightId = urlParams.get('highlight_id');
+    const highlightId = <?= json_encode($highlight_id) ?>;
+    const assembledId = <?= json_encode($assembled_id) ?>;
 
-    if (highlightId) {
-        setTimeout(() => {
-            const $targetRow = $('#row-' + highlightId);
-            if ($targetRow.length) {
-                $targetRow.parents('.accordion-collapse').addClass('show').css('display', '');
-                $targetRow.parents('.accordion-item').find('> .accordion-header > .accordion-button').removeClass('collapsed');
-                $targetRow[0].scrollIntoView({ behavior: 'smooth', block: 'center' });
-                $targetRow.css({'background-color': '#fff3cd', 'outline': '2px solid #ffc107'});
-                
-                setTimeout(() => {
-                    $targetRow.css({'transition': 'all 2s ease', 'background-color': '', 'outline': 'none'});
-                }, 3000);
-            }
-        }, 300);
+    let $targetRow = $();
+
+    // Select the correct row
+    if (assembledId > 0) {
+        // Assembled PC
+        $targetRow = $('#row-asm-' + assembledId);
+    } else if (highlightId > 0) {
+        // Regular Stock
+        $targetRow = $('#row-' + highlightId);
     }
+
+    if ($targetRow.length) {
+        setTimeout(() => {
+
+        // Expand all parent accordions
+        const parentCollapses = $targetRow.parents('.accordion-collapse').get();
+
+        parentCollapses.reverse().forEach(function(element) {
+            const collapse = bootstrap.Collapse.getOrCreateInstance(
+                element,
+                { toggle: false }
+            );
+
+            collapse.show();
+
+            $(element)
+                .siblings('.accordion-header')
+                .find('.accordion-button')
+                .removeClass('collapsed');
+        });
+
+        // Highlight target row
+        $targetRow.css({
+            'background-color': '#fff3cd',
+            'outline': '2px solid #ffc107',
+            'outline-offset': '-2px'
+        });
+
+        setTimeout(() => {
+            $targetRow[0].scrollIntoView({
+                behavior: 'smooth',
+                block: 'center'
+            });
+        }, 500);
+
+        setTimeout(() => {
+            $targetRow.css({
+                'transition': 'all 2s ease',
+                'background-color': '',
+                'outline': 'none'
+            });
+        }, 40000);
+
+    }, 300);
+}
 });
 
 $(document).on('click', '.delete-stock-trigger', function(e) {

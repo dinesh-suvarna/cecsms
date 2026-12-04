@@ -2,6 +2,7 @@
 ob_start();
 require_once __DIR__ . "/../config/db.php";
 include "../includes/session.php";
+require_once __DIR__ . '/../config/crypto.php';
 $user_id = $_SESSION['user_id'] ?? null;
 $user_role = $_SESSION['role'] ?? '';
 
@@ -14,11 +15,39 @@ if($user_role !== 'SuperAdmin'){
     exit;
 }
 
+/* ---------- DECRYPT DEEP-LINK PARAMETERS ---------- */
+$highlight_stock_id = 0;
+$highlight_dispatch_id = 0;
+
+if (!empty($_GET['stock_id'])) {
+    $decrypted = decrypt_id($_GET['stock_id']);
+
+    $highlight_stock_id = ($decrypted !== false && ctype_digit($decrypted))
+        ? (int)$decrypted
+        : 0;
+}
+
+if (!empty($_GET['dispatch_id'])) {
+    $decrypted = decrypt_id($_GET['dispatch_id']);
+
+    $highlight_dispatch_id = ($decrypted !== false && ctype_digit($decrypted))
+        ? (int)$decrypted
+        : 0;
+}
+
+$highlight_assembled_id = 0;
+if (!empty($_GET['assembled_id'])) {
+    $decrypted = decrypt_id($_GET['assembled_id']);
+    $highlight_assembled_id = ($decrypted !== false && ctype_digit($decrypted))
+        ? (int)$decrypted
+        : (ctype_digit((string)$_GET['assembled_id']) ? (int)$_GET['assembled_id'] : 0);
+}
+
 /* ---------- HELPER: DYNAMIC CATEGORY & ITEM ICONS ---------- */
 if (!function_exists('getCategoryIcon')) {
     function getCategoryIcon(string $category): string {
         $cat = strtolower(trim($category));
-        if (str_contains($cat, 'computer') || str_contains($cat, 'pc') || str_contains($cat, 'laptop')) {
+        if (str_contains($cat, 'computer') || str_contains($cat, 'pc') || str_contains($cat, 'laptop') || str_contains($cat, 'assembled')) {
             return 'bi-pc-display';
         } elseif (str_contains($cat, 'accessory') || str_contains($cat, 'peripherals')) {
             return 'bi-keyboard';
@@ -61,7 +90,7 @@ if (!function_exists('getItemDetailIcon')) {
             case (str_contains($name, 'router')):
                 return 'bi-router';
 
-            case (str_contains($name, 'computer') || str_contains($name, 'desktop')):
+            case (str_contains($name, 'computer') || str_contains($name, 'desktop') || str_contains($name, 'assembled')):
                 return 'bi-pc-display';
 
             case (str_contains($name, 'laptop')):
@@ -98,7 +127,7 @@ if (!function_exists('getItemDetailIcon')) {
                 return 'bi-camera-video';
 
             // 2. CATEGORY FALLBACKS 
-            case (str_contains($cat, 'computer')):
+            case (str_contains($cat, 'computer') || str_contains($cat, 'assembled')):
                 return 'bi-pc-display';
 
             case (str_contains($cat, 'network')):
@@ -117,28 +146,46 @@ if (!function_exists('getItemDetailIcon')) {
 }
 
 /* Filters */
-$from_date = $_GET['from_date'] ?? '';
-$to_date   = $_GET['to_date'] ?? '';
+$from_date = trim($_GET['from_date'] ?? '');
+$to_date   = trim($_GET['to_date'] ?? '');
 $institution_filter = $_GET['institution_id'] ?? '';
-$where = "WHERE 1=1";
 
-if(!empty($from_date) && !empty($to_date)){
-    $where .= " AND dm.dispatch_date BETWEEN '$from_date' AND '$to_date'";
+$dateValid = (
+    preg_match('/^\d{4}-\d{2}-\d{2}$/', $from_date) &&
+    preg_match('/^\d{4}-\d{2}-\d{2}$/', $to_date)
+);
+
+$filterSql = "";
+if ($dateValid) {
+    $filterSql .= " AND dm.dispatch_date BETWEEN '" . $conn->real_escape_string($from_date) . "' AND '" . $conn->real_escape_string($to_date) . "'";
 }
-if(!empty($institution_filter)){
-    $where .= " AND dm.institution_id = ".(int)$institution_filter;
+if (!empty($institution_filter)) {
+    $filterSql .= " AND dm.institution_id = " . (int)$institution_filter;
 }
 
 $institutions = $conn->query("SELECT id, institution_name FROM institutions ORDER BY institution_name ASC");
 
-/* Query */
-$query = "
+/* Regular Stock Query */
+$stockQuery = "
 SELECT 
-    dm.id AS dispatch_id, dm.status, dm.dispatch_date, 
-    dd.quantity, im.model_name, si.item_name, sd.id AS stock_detail_id, sd.serial_number, si.category,
-    i.institution_name, dm.institution_id,
-    d.division_name, dm.division_id,
-    un.unit_name, dm.unit_id, un.unit_code
+    dm.id AS dispatch_id,
+    dm.status,
+    dm.dispatch_date,
+    dd.quantity,
+    im.model_name,
+    si.item_name,
+    sd.id AS stock_detail_id,
+    NULL AS assembled_pc_id,
+    sd.serial_number,
+    si.category,
+    'stock' AS record_source,
+    i.institution_name,
+    dm.institution_id,
+    d.division_name,
+    dm.division_id,
+    un.unit_name,
+    dm.unit_id,
+    un.unit_code
 FROM dispatch_details dd
 LEFT JOIN dispatch_master dm ON dd.dispatch_id = dm.id
 LEFT JOIN stock_details sd ON dd.stock_detail_id = sd.id
@@ -147,40 +194,88 @@ LEFT JOIN item_models im ON sd.model_id = im.id
 LEFT JOIN institutions i ON dm.institution_id = i.id
 LEFT JOIN divisions d ON dm.division_id = d.id
 LEFT JOIN units un ON dm.unit_id = un.id
-$where
+WHERE dd.stock_detail_id IS NOT NULL
+$filterSql
 ORDER BY dm.id DESC";
 
-$result = $conn->query($query);
+/* Assembled PC Query */
+$asmQuery = "
+SELECT
+    dm.id AS dispatch_id,
+    dm.status,
+    dm.dispatch_date,
+    1 AS quantity,
+    mdl.model_name,
+    COALESCE(im.item_name, 'Assembled PC') AS item_name,
+    NULL AS stock_detail_id,
+    ap.id AS assembled_pc_id,
+    ap.parent_asset_id AS serial_number,
+    COALESCE(im.category, 'Computer') AS category,
+    'assembled' AS record_source,
+    i.institution_name,
+    dm.institution_id,
+    d.division_name,
+    dm.division_id,
+    un.unit_name,
+    dm.unit_id,
+    un.unit_code
+FROM dispatch_details dd
+INNER JOIN assembled_pcs ap ON dd.assembled_pc_id = ap.id
+LEFT JOIN dispatch_master dm ON dd.dispatch_id = dm.id
+LEFT JOIN items_master im ON ap.item_master_id = im.id
+LEFT JOIN item_models mdl ON ap.model_id = mdl.id
+LEFT JOIN institutions i ON dm.institution_id = i.id
+LEFT JOIN divisions d ON dm.division_id = d.id
+LEFT JOIN units un ON dm.unit_id = un.id
+WHERE dd.assembled_pc_id IS NOT NULL
+$filterSql
+ORDER BY dm.id DESC";
 
-/* Grouping Logic (Hierarchical Grouping with Model Name) */
 $grouped = [];
-while($row = $result->fetch_assoc()){
+
+$addRowToGrouped = function(array $row) use (&$grouped): void {
     $inst = $row['institution_name'] ?? 'Unknown';
     $div  = $row['division_name'] ?? 'Unknown';
     $unit_label = ($row['unit_code'] ? $row['unit_code'] . " - " : "") . ($row['unit_name'] ?? 'General/Unassigned');
-    
+
     $model_group = !empty($row['model_name']) ? $row['model_name'] : (!empty($row['item_name']) ? $row['item_name'] : 'Unknown Model');
 
     $grouped[$inst]['id'] = $row['institution_id'];
     $grouped[$inst]['computer_total'] ??= 0;
-    
+
     $grouped[$inst]['divisions'][$div]['id'] = $row['division_id'];
     $grouped[$inst]['divisions'][$div]['computer_total'] ??= 0;
 
     $grouped[$inst]['divisions'][$div]['units'][$unit_label]['id'] = $row['unit_id'];
     $grouped[$inst]['divisions'][$div]['units'][$unit_label]['computer_total'] ??= 0;
-    
+
     $grouped[$inst]['divisions'][$div]['units'][$unit_label]['models'][$model_group]['rows'][] = $row;
     $grouped[$inst]['divisions'][$div]['units'][$unit_label]['models'][$model_group]['total_qty'] ??= 0;
 
-    $qty = !empty($row['serial_number']) ? 1 : (int)$row['quantity'];
-    
+    $isAssembled = (($row['record_source'] ?? '') === 'assembled');
+    $qty = ($isAssembled || !empty($row['serial_number'])) ? 1 : (int)$row['quantity'];
+
     $grouped[$inst]['divisions'][$div]['units'][$unit_label]['models'][$model_group]['total_qty'] += $qty;
-    
-    if($row['category'] === 'Computer'){
+
+    $catLower = strtolower(trim((string)($row['category'] ?? '')));
+    if ($isAssembled || str_contains($catLower, 'computer') || str_contains($catLower, 'assembled')) {
         $grouped[$inst]['computer_total'] += $qty;
         $grouped[$inst]['divisions'][$div]['computer_total'] += $qty;
         $grouped[$inst]['divisions'][$div]['units'][$unit_label]['computer_total'] += $qty;
+    }
+};
+
+$stockResult = $conn->query($stockQuery);
+if ($stockResult) {
+    while ($row = $stockResult->fetch_assoc()) {
+        $addRowToGrouped($row);
+    }
+}
+
+$asmResult = $conn->query($asmQuery);
+if ($asmResult) {
+    while ($row = $asmResult->fetch_assoc()) {
+        $addRowToGrouped($row);
     }
 }
 ?>
@@ -398,11 +493,27 @@ while($row = $result->fetch_assoc()){
         letter-spacing: 0.03em;
     }
 
-    .match-group-highlight {
+    .match-highlight {
+    background-color: #fff3cd !important;
+    outline: 2px solid #ffc107;
+    outline-offset: -2px;
+    transition: background-color 0.3s ease;
+}
+
+.match-highlight td {
+    background-color: #fff3cd !important;
+    color: #664d03 !important;
+}
+
+.match-group-highlight {
+    transition: background-color 0.3s ease;
+}
+
+    /* .match-group-highlight {
         background: rgba(255, 193, 7, 0.12); 
         border-left: 4px solid #ffc107 !important;
         border-radius: 6px;
-    }
+    } */
 
     .report-row.match-highlight {
         background-color: #fef3c7 !important;
@@ -431,18 +542,18 @@ while($row = $result->fetch_assoc()){
                 <form method="GET" class="row g-2 align-items-end border-bottom pb-3 mb-3">
                     <div class="col-md-3">
                         <label class="form-label-custom"><i class="bi bi-calendar-event me-1"></i>From Date</label>
-                        <input type="date" name="from_date" class="form-control form-control-custom w-100" value="<?= $from_date ?>">
+                        <input type="date" name="from_date" class="form-control form-control-custom w-100" value="<?= htmlspecialchars($from_date) ?>">
                     </div>
                     <div class="col-md-3">
                         <label class="form-label-custom"><i class="bi bi-calendar-event me-1"></i>To Date</label>
-                        <input type="date" name="to_date" class="form-control form-control-custom w-100" value="<?= $to_date ?>">
+                        <input type="date" name="to_date" class="form-control form-control-custom w-100" value="<?= htmlspecialchars($to_date) ?>">
                     </div>
                     <div class="col-md-3">
                         <label class="form-label-custom"><i class="bi bi-building me-1"></i>Institution</label>
                         <select name="institution_id" class="form-select form-select-custom w-100">
                             <option value="">All Institutions</option>
                             <?php $institutions->data_seek(0); while($inst_row = $institutions->fetch_assoc()): ?>
-                                <option value="<?= $inst_row['id'] ?>" <?= $institution_filter == $inst_row['id'] ? 'selected' : '' ?>><?= $inst_row['institution_name'] ?></option>
+                                <option value="<?= $inst_row['id'] ?>" <?= $institution_filter == $inst_row['id'] ? 'selected' : '' ?>><?= htmlspecialchars($inst_row['institution_name']) ?></option>
                             <?php endwhile; ?>
                         </select>
                     </div>
@@ -579,15 +690,35 @@ while($row = $result->fetch_assoc()){
                                                                     </tr>
                                                                 </thead>
                                                                 <tbody>
-                                                                    <?php foreach($modelData['rows'] as $row): ?>
-                                                                    <tr class="report-row" data-stock-id="<?= $row['stock_detail_id'] ?>">
+                                                                    <?php foreach($modelData['rows'] as $row): 
+                                                                        $isAsmRow = (($row['record_source'] ?? '') === 'assembled');
+
+                                                                        $stockDetailId = (int)($row['stock_detail_id'] ?? 0);
+                                                                        $assembledPcId = (int)($row['assembled_pc_id'] ?? 0);
+
+                                                                        $rowKey = $isAsmRow
+                                                                            ? 'asm-' . $assembledPcId
+                                                                            : 'stk-' . $stockDetailId;
+
+                                                                        $detailUrl = $isAsmRow
+                                                                            ? "view_stock_details.php?assembled_id=" . urlencode(encrypt_id($assembledPcId))
+                                                                            : "view_stock_details.php?highlight_id=" . urlencode(encrypt_id($stockDetailId));
+                                                                    ?>
+                                                                    <tr class="report-row"
+                                                                        data-stock-id="<?= (int)($row['stock_detail_id'] ?? 0) ?>"
+                                                                        data-dispatch-id="<?= (int)($row['dispatch_id'] ?? 0) ?>"
+                                                                        data-assembled-id="<?= (int)($row['assembled_pc_id'] ?? 0) ?>"
+                                                                        data-row-key="<?= htmlspecialchars($rowKey) ?>">
                                                                         <td class="ps-3 text-muted font-monospace">DSP-<?= str_pad($row['dispatch_id'], 4, '0', STR_PAD_LEFT) ?></td>
                                                                         <td class="text-muted"><?= date("d M, Y", strtotime($row['dispatch_date'])) ?></td>
                                                                         <td class="fw-bold item-name" style="color: var(--brand-primary);">
-                                                                            <a href="view_stock_details.php?highlight_id=<?= $row['stock_detail_id'] ?>" 
+                                                                            <a href="<?= htmlspecialchars($detailUrl) ?>" 
                                                                             class="text-decoration-none hover-link" style="color: var(--brand-primary);">
                                                                                 <i class="bi <?= $itemIcon ?> small me-1"></i>
                                                                                 <?= htmlspecialchars($row['model_name'] ?? $row['item_name']) ?>
+                                                                                <?php if($isAsmRow): ?>
+                                                                                    <span class="badge bg-info-subtle text-dark border ms-1" style="font-size:0.68rem;">Assembled PC</span>
+                                                                                <?php endif; ?>
                                                                             </a>
                                                                         </td>
                                                                         <td>
@@ -715,55 +846,113 @@ document.addEventListener("DOMContentLoaded", function() {
     }
 });
 
-// Deep link highlight handler from stock details page
-window.addEventListener("load", function(){
-    const params = new URLSearchParams(window.location.search);
-    const stockId = params.get("stock_id");
+// Deep link highlight handler
+window.addEventListener("load", function () {
 
-    if(stockId){
-        setTimeout(() => {
-            const rows = document.querySelectorAll(`.report-row[data-stock-id="${stockId}"]`);
-            if(rows.length > 0){
-                let affectedUnits = new Set();
-                rows.forEach(row => {
-                    let parent = row.closest('.collapse');
-                    while(parent){
-                        let bsCollapse = bootstrap.Collapse.getInstance(parent) || new bootstrap.Collapse(parent, { toggle: false });
-                        bsCollapse.show();
-                        parent = parent.parentElement.closest('.collapse');
-                    }
+    const stockId = <?= json_encode($highlight_stock_id) ?>;
+    const dispatchId = <?= json_encode($highlight_dispatch_id) ?>;
+    const assembledId = <?= json_encode($highlight_assembled_id) ?>;
 
-                    row.classList.add("match-highlight");
+    let rows = [];
 
-                    if(!row.querySelector('.match-badge')){
-                        row.insertAdjacentHTML("beforeend", "<span class='badge bg-warning text-dark ms-2 match-badge'>Matched</span>");
-                    }
-
-                    let unitBlock = row.closest('.unit-block');
-                    if(unitBlock){ affectedUnits.add(unitBlock); }
-                });
-
-                affectedUnits.forEach(unit => { unit.classList.add("match-group-highlight"); });
-
-                rows[0].scrollIntoView({ behavior: "smooth", block: "center" });
-
-                document.getElementById("clearHighlightBtn").style.display = "inline-block";
-            }
-        }, 400);
+    if (assembledId > 0) {
+        rows = Array.from(document.querySelectorAll(
+            `.report-row[data-assembled-id="${assembledId}"]`
+        ));
+    } else if (stockId > 0) {
+        rows = Array.from(document.querySelectorAll(
+            `.report-row[data-stock-id="${stockId}"]`
+        ));
     }
+
+    // Narrow down to the exact dispatch record
+    if (dispatchId > 0) {
+        rows = rows.filter(row =>
+            row.dataset.dispatchId === String(dispatchId)
+        );
+    }
+
+    if (rows.length === 0) return;
+
+    setTimeout(() => {
+
+        const affectedUnits = new Set();
+
+        rows.forEach((row) => {
+
+            const collapses = [];
+            let parent = row.closest(".collapse");
+
+            while (parent) {
+                collapses.push(parent);
+                parent = parent.parentElement
+                    ? parent.parentElement.closest(".collapse")
+                    : null;
+            }
+
+            // Expand from outermost container to innermost panel
+            collapses.reverse().forEach((el) => {
+                const bsCollapse = bootstrap.Collapse.getOrCreateInstance(
+                    el,
+                    { toggle: false }
+                );
+                bsCollapse.show();
+            });
+
+            row.classList.add("match-highlight");
+
+            if (!row.querySelector(".match-badge")) {
+                row.insertAdjacentHTML(
+                    "beforeend",
+                    "<span class='badge bg-warning text-dark ms-2 match-badge'>Matched</span>"
+                );
+            }
+
+            const unitBlock = row.closest(".unit-block");
+            if (unitBlock) affectedUnits.add(unitBlock);
+
+        });
+
+        affectedUnits.forEach(unit =>
+            unit.classList.add("match-group-highlight")
+        );
+
+        setTimeout(() => {
+            rows[0].scrollIntoView({
+                behavior: "smooth",
+                block: "center"
+            });
+        }, 700);
+
+        const clearBtn = document.getElementById("clearHighlightBtn");
+        if (clearBtn) {
+            clearBtn.style.display = "inline-block";
+        }
+
+    }, 300);
 });
 
-document.getElementById("clearHighlightBtn").addEventListener("click", function(){
-    document.querySelectorAll('.match-highlight').forEach(row => {
-        row.classList.remove("match-highlight");
-        let badge = row.querySelector('.match-badge');
-        if(badge) badge.remove();
+
+// Clear highlight button
+const clearHighlightBtn = document.getElementById("clearHighlightBtn");
+
+if (clearHighlightBtn) {
+    clearHighlightBtn.addEventListener("click", function () {
+
+        document.querySelectorAll(".match-highlight").forEach(row => {
+            row.classList.remove("match-highlight");
+
+            const badge = row.querySelector(".match-badge");
+            if (badge) badge.remove();
+        });
+
+        document.querySelectorAll(".match-group-highlight").forEach(unit => {
+            unit.classList.remove("match-group-highlight");
+        });
+
+        this.style.display = "none";
     });
-    document.querySelectorAll('.match-group-highlight').forEach(unit => {
-        unit.classList.remove("match-group-highlight");
-    });
-    this.style.display = "none";
-});
+}
 </script>
 
 <?php

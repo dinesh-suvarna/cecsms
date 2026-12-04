@@ -3,6 +3,9 @@ require_once __DIR__ . "/../config/db.php";
 require_once "../includes/session.php";
 require_once "../admin/auth.php";
 
+$user_id   = $_SESSION['user_id'] ?? null;
+$user_role = $_SESSION['role'] ?? '';
+
 if (!function_exists('notify')) {
     function notify(string $type, string $msg): void {
         $_SESSION['swal_type'] = ($type === 'danger') ? 'error' : $type;
@@ -287,6 +290,7 @@ ob_start();
     border-radius: 6px;
     display: inline-flex; align-items: center; justify-content: center;
     color: #64748b; border: 1px solid #cbd5e1; background: #ffffff;
+    text-decoration: none;
 }
 .action-btn-erp:hover { background: #f8fafc; color: var(--erp-navy-dark); border-color: #94a3b8; }
 .action-btn-erp.danger:hover { background: #fef2f2; color: #dc2626; border-color: #fca5a5; }
@@ -377,7 +381,6 @@ ob_start();
                         <th>#</th>
                         <th>Parent Asset ID</th>
                         <th>Item &amp; Model</th>
-                        <th>Components</th>
                         <th>Vendor / Bill</th>
                         <th>Status</th>
                         <th>Amount</th>
@@ -401,11 +404,6 @@ ob_start();
                                     <div class="fw-semibold text-dark"><?= htmlspecialchars($pc['item_name'] ?? 'Assembled PC') ?></div>
                                     <div class="small text-muted"><?= htmlspecialchars($pc['model_name'] ?? 'Custom Build') ?></div>
                                 </td>
-                                <td>
-                                    <button type="button" class="btn btn-sm btn-outline-primary py-1 px-2" style="font-size: 0.75rem;" onclick='openInspectModal(<?= json_encode($pc) ?>, <?= json_encode($pcComps) ?>)'>
-                                        <i class="bi bi-cpu me-1"></i> <?= count($pcComps) ?> Parts (View S/N)
-                                    </button>
-                                </td>
                                 <td class="small">
                                     <div><?= !empty($pc['vendor_name']) ? htmlspecialchars($pc['vendor_name']) : '<span class="text-muted">-</span>' ?></div>
                                     <?php if (!empty($pc['bill_no'])): ?>
@@ -422,11 +420,19 @@ ob_start();
                                 </td>
                                 <td class="text-end">
                                     <div class="d-inline-flex gap-1">
-                                        <button type="button" class="action-btn-erp" title="Inspect Bundle" onclick='openInspectModal(<?= json_encode($pc) ?>, <?= json_encode($pcComps) ?>)'>
+                                        <button type="button" class="action-btn-erp" title="Inspect Bundle & Serials" onclick='openInspectModal(<?= json_encode($pc) ?>, <?= json_encode($pcComps) ?>)'>
                                             <i class="bi bi-eye"></i>
                                         </button>
+                                        <?php if ($user_role === 'SuperAdmin'): ?>
+                                            <a href="edit_assembled_pc.php?id=<?= urlencode(encrypt_id((int)$pc['id'])) ?>&return_to=list" class="action-btn-erp" title="Edit Bundle">
+                                                <i class="bi bi-pencil-square"></i>
+                                            </a>
+                                        <?php endif; ?>
                                         <?php if ($pc['status'] === 'assembled'): ?>
-                                            <button type="button" class="action-btn-erp danger delete-bundle-btn" data-id="<?= $pc['id'] ?>" data-tag="<?= htmlspecialchars($pc['parent_asset_id']) ?>" title="Delete Bundle">
+                                            <button type="button" class="action-btn-erp danger delete-bundle-btn"
+                                                    data-id="<?= $pc['id'] ?>"
+                                                    data-tag="<?= htmlspecialchars($pc['parent_asset_id']) ?>"
+                                                    title="Delete Bundle">
                                                 <i class="bi bi-trash3"></i>
                                             </button>
                                         <?php endif; ?>
@@ -436,7 +442,7 @@ ob_start();
                         <?php endforeach; ?>
                     <?php else: ?>
                         <tr>
-                            <td colspan="8" class="text-center py-5 text-muted">
+                            <td colspan="7" class="text-center py-5 text-muted">
                                 <i class="bi bi-pc-display fs-3 d-block mb-2 opacity-50"></i>
                                 No matching assembled PCs found.
                             </td>

@@ -50,15 +50,17 @@ if (isset($_POST['submit_lifecycle_request'])) {
     $asset_data =$res_fetch->fetch_assoc();
 
     if ($asset_data) {
-        $permanent_stock_id =$asset_data['stock_detail_id'];
+        $permanent_stock_id = !empty($asset_data['stock_detail_id']) ? (int)$asset_data['stock_detail_id'] : null;
 
         // 2. UPDATE THE ASSET STATUS IN DIVISION_ASSETS TO PENDING REVIEW
         $stmt =$conn->prepare("UPDATE division_assets SET status = ?, is_under_warranty = ? WHERE id = ?");
         $stmt->bind_param("sii", $status,$is_under_warranty, $db_id);$stmt->execute();
 
-        // 3. INSERT INTO ASSET_LOGS WITH THE DIVISION ADMIN'S REASON
-        $log_stmt =$conn->prepare("INSERT INTO asset_logs (asset_id, action_type, performed_by, notes, is_under_warranty) VALUES (?, ?, ?, ?, ?)");
-        $log_stmt->bind_param("isisi", $permanent_stock_id,$status, $user_id,$user_remarks, $is_under_warranty);$log_stmt->execute();
+        // 3. INSERT INTO ASSET_LOGS WITH THE DIVISION ADMIN'S REASON (when linked to stock_details)
+        if ($permanent_stock_id !== null) {
+            $log_stmt =$conn->prepare("INSERT INTO asset_logs (asset_id, action_type, performed_by, notes, is_under_warranty) VALUES (?, ?, ?, ?, ?)");
+            $log_stmt->bind_param("isisi", $permanent_stock_id,$status, $user_id,$user_remarks, $is_under_warranty);$log_stmt->execute();
+        }
 
         $_SESSION['swal_type'] = "success";
         $_SESSION['swal_msg']  = "Service request submitted to maintenance for approval.";
@@ -78,7 +80,7 @@ function getAssetIcon(string $itemName, $category = '') {
     
     switch (true) {
         // Computer / Desktop
-        case (strpos($name, 'computer') !== false || strpos($name, 'desktop') !== false || $cat === 'computer'):
+        case (strpos($name, 'computer') !== false || strpos($name, 'desktop') !== false || strpos($name, 'assembled') !== false || $cat === 'computer'):
             return 'bi-pc-display';
         case (strpos($name, 'laptop') !== false):
             return 'bi-laptop';
@@ -117,34 +119,101 @@ function getAssetIcon(string $itemName, $category = '') {
     }
 }
 
-/* ================= FETCH DATA ================= */
-$query = "
-    SELECT 
-        da.id, da.division_asset_id, im.item_name, im.category, sd.serial_number, 
-        u.unit_name,
-        u.unit_code,
-        mo.model_name,
-        CONCAT_WS(' | ', mo.processor, mo.ram, CONCAT(mo.storage_size, ' ', mo.storage_type)) as full_config 
-    FROM division_assets da
-    JOIN dispatch_details dd ON dd.id = da.dispatch_detail_id
-    JOIN dispatch_master dm ON dm.id = dd.dispatch_id
-    JOIN stock_details sd ON sd.id = da.stock_detail_id
-    JOIN items_master im ON im.id = sd.stock_item_id
-    LEFT JOIN units u ON u.id = dm.unit_id
-    LEFT JOIN item_models mo ON sd.model_id = mo.id
-    WHERE da.status = 'assigned'
-";
+/* ================= FETCH DATA (STOCK + ASSEMBLED PCs) ================= */
+$divWhere = ($role !== 'SuperAdmin') ? " AND dm.division_id = " . (int)$division_id : "";
 
-if ($role !== 'SuperAdmin') { $query .= " AND dm.division_id = $division_id"; }
-$query .= " ORDER BY u.unit_code ASC, im.item_name ASC, da.division_asset_id ASC";
+$query = "
+    SELECT * FROM (
+        SELECT 
+            da.id,
+            da.division_asset_id,
+            'stock' AS record_source,
+            NULL AS assembled_pc_id,
+            im.item_name,
+            im.category,
+            sd.serial_number, 
+            u.unit_name,
+            u.unit_code,
+            mo.model_name,
+            NULL AS pc_status,
+            NULL AS warranty_upto,
+            sd.bill_no,
+            v.vendor_name,
+            CONCAT_WS(' | ', mo.processor, mo.ram, CONCAT(mo.storage_size, ' ', mo.storage_type)) as full_config 
+        FROM division_assets da
+        JOIN dispatch_details dd ON dd.id = da.dispatch_detail_id
+        JOIN dispatch_master dm ON dm.id = dd.dispatch_id
+        JOIN stock_details sd ON sd.id = da.stock_detail_id
+        JOIN items_master im ON im.id = sd.stock_item_id
+        LEFT JOIN units u ON u.id = dm.unit_id
+        LEFT JOIN item_models mo ON sd.model_id = mo.id
+        LEFT JOIN vendors v ON v.id = sd.vendor_id
+        WHERE da.status = 'assigned'
+          AND da.stock_detail_id IS NOT NULL
+          $divWhere
+
+        UNION ALL
+
+        SELECT 
+            da.id,
+            da.division_asset_id,
+            'assembled' AS record_source,
+            ap.id AS assembled_pc_id,
+            COALESCE(im.item_name, 'Assembled PC') AS item_name,
+            COALESCE(im.category, 'Computer') AS category,
+            ap.parent_asset_id AS serial_number,
+            u.unit_name,
+            u.unit_code,
+            mo.model_name,
+            'assembled' AS pc_status,
+            ap.warranty_upto,
+            ap.bill_no,
+            v.vendor_name,
+            CONCAT_WS(' | ', mo.processor, mo.ram, CONCAT(mo.storage_size, ' ', mo.storage_type)) as full_config
+        FROM division_assets da
+        JOIN dispatch_details dd ON dd.id = da.dispatch_detail_id
+        JOIN dispatch_master dm ON dm.id = dd.dispatch_id
+        JOIN assembled_pcs ap ON ap.id = da.assembled_pc_id
+        LEFT JOIN items_master im ON im.id = ap.item_master_id
+        LEFT JOIN units u ON u.id = dm.unit_id
+        LEFT JOIN item_models mo ON ap.model_id = mo.id
+        LEFT JOIN vendors v ON v.id = ap.vendor_id
+        WHERE da.status = 'assigned'
+          AND da.assembled_pc_id IS NOT NULL
+          $divWhere
+    ) AS registry_items
+    ORDER BY unit_code ASC, item_name ASC, division_asset_id ASC
+";
 
 $result = $conn->query($query);
 $units = [];
+$assembledPcIds = [];
+
 if ($result) {
     while ($row = $result->fetch_assoc()) {
         $display_label = ($row['unit_code'] ? $row['unit_code'] . " - " : "") . ($row['unit_name'] ?? 'General/Unassigned');
         $units[$display_label][$row['item_name']][] = $row;
+
+        if (($row['record_source'] ?? '') === 'assembled' && !empty($row['assembled_pc_id'])) {
+            $assembledPcIds[] = (int)$row['assembled_pc_id'];
+        }
     }
+}
+
+/* ================= FETCH ASSEMBLED PC COMPONENTS ================= */
+$componentsByPc = [];
+if (!empty($assembledPcIds)) {
+    $assembledPcIds = array_values(array_unique($assembledPcIds));
+    $idPlaceholders = implode(',', array_fill(0, count($assembledPcIds), '?'));
+    $idTypes = str_repeat('i', count($assembledPcIds));
+    $stmtComp = $conn->prepare("SELECT * FROM assembled_pc_components WHERE assembled_pc_id IN ($idPlaceholders) ORDER BY id ASC");
+    $stmtComp->bind_param($idTypes, ...$assembledPcIds);
+    $stmtComp->execute();
+    $resComp = $stmtComp->get_result();
+    while ($c = $resComp->fetch_assoc()) {
+        $componentsByPc[(int)$c['assembled_pc_id']][] = $c;
+    }
+    $stmtComp->close();
 }
 
 ob_start();
@@ -262,6 +331,25 @@ ob_start();
     transition: color 0.15s;
 }
 .btn-edit-link:hover { color: var(--erp-navy, #173f63); }
+
+.btn-inspect-serial {
+    width: 26px;
+    height: 26px;
+    border-radius: 5px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #475569;
+    border: 1px solid #cbd5e1;
+    background: #ffffff;
+    padding: 0;
+    transition: all 0.15s ease-in-out;
+}
+.btn-inspect-serial:hover {
+    background: #edf3f8;
+    color: var(--erp-navy, #173f63);
+    border-color: var(--erp-navy, #173f63);
+}
 </style>
 
 <div class="container-fluid p-0 pb-4">
@@ -335,11 +423,33 @@ ob_start();
                                                 </tr>
                                             </thead>
                                             <tbody>
-                                                <?php foreach ($grouped_items as $asset): ?>
+                                                <?php foreach ($grouped_items as $asset): 
+                                                    $isAsmRow = (($asset['record_source'] ?? '') === 'assembled');
+                                                    $pcId = (int)($asset['assembled_pc_id'] ?? 0);
+                                                    $pcComps = ($isAsmRow && $pcId > 0) ? ($componentsByPc[$pcId] ?? []) : [];
+                                                    $pcPayload = [
+                                                        'parent_asset_id' => $asset['serial_number'] ?? '',
+                                                        'model_name'      => $asset['model_name'] ?? 'Custom Build',
+                                                        'status'          => 'assembled',
+                                                        'warranty_upto'   => $asset['warranty_upto'] ?? '-',
+                                                        'bill_no'         => $asset['bill_no'] ?? '-',
+                                                        'vendor_name'     => $asset['vendor_name'] ?? '-'
+                                                    ];
+                                                ?>
                                                 <tr class="hover-row">
                                                     <td class="text-muted fw-semibold"><?= $category_sl++ ?></td>
                                                     <td class="text fw-semibold">
-                                                        <i class="bi bi-barcode me-1 text-muted"></i><?= htmlspecialchars($asset['serial_number'] ?: 'N/A') ?>
+                                                        <div class="d-inline-flex align-items-center gap-2">
+                                                            <span><i class="bi bi-barcode me-1 text-muted"></i><?= htmlspecialchars($asset['serial_number'] ?: 'N/A') ?></span>
+                                                            <?php if ($isAsmRow): ?>
+                                                                <button type="button"
+                                                                        class="btn-inspect-serial"
+                                                                        title="Inspect Bundle & Serials"
+                                                                        onclick='openInspectModal(<?= json_encode($pcPayload) ?>, <?= json_encode($pcComps) ?>)'>
+                                                                    <i class="bi bi-eye"></i>
+                                                                </button>
+                                                            <?php endif; ?>
+                                                        </div>
                                                     </td>
                                                     <td>
                                                         <div class="d-inline-flex align-items-center gap-2">
@@ -392,6 +502,48 @@ ob_start();
 <?php unset($_SESSION['swal_type'], $_SESSION['swal_msg']); endif; ?>
 
 <script>
+    function escapeHtml(str) {
+        return String(str)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#039;');
+    }
+
+    function openInspectModal(pc, components) {
+        document.getElementById('inspectParentTag').textContent = pc.parent_asset_id || '';
+        document.getElementById('inspectModel').textContent     = pc.model_name || 'Custom Build';
+        document.getElementById('inspectStatus').textContent    = 'assembled';
+        document.getElementById('inspectWarranty').textContent  = pc.warranty_upto || '-';
+        document.getElementById('inspectBill').textContent      = pc.bill_no || '-';
+        document.getElementById('inspectVendor').textContent    = pc.vendor_name || '-';
+
+        const tbody = document.getElementById('inspectComponentsBody');
+        tbody.innerHTML = '';
+
+        if (!components || components.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="6" class="text-center text-muted">No components recorded.</td></tr>';
+        } else {
+            components.forEach((c, idx) => {
+                const tr = document.createElement('tr');
+                tr.innerHTML = `
+                    <td>${idx + 1}</td>
+                    <td class="fw-semibold text-uppercase">${escapeHtml(c.component_type || '')}</td>
+                    <td>${escapeHtml(c.component_spec || '-')}</td>
+                    <td class="fw-bold text-dark">${escapeHtml(c.serial_number || '')}</td>
+                    <td>${escapeHtml(c.warranty_upto || '-')}</td>
+                    <td><span class="badge bg-success-subtle text-success text-uppercase">${escapeHtml(c.status || '')}</span></td>
+                `;
+                tbody.appendChild(tr);
+            });
+        }
+
+        const modalEl = document.getElementById('inspectBundleModal');
+        document.body.appendChild(modalEl);
+        bootstrap.Modal.getOrCreateInstance(modalEl).show();
+    }
+
     function openEditIdModal(id, tag) {
         document.getElementById('edit_db_id').value = id;
         document.getElementById('edit_asset_tag').value = tag;
@@ -480,6 +632,47 @@ $content = ob_get_clean();
 /* ================= MODALS ================= */
 
 $modal_html = '
+<div class="modal fade" id="inspectBundleModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-lg">
+        <div class="modal-content border-0 shadow rounded-3">
+            <div class="modal-header border-bottom">
+                <h6 class="modal-title fw-bold text-dark">
+                    <i class="bi bi-pc-display text-primary me-2"></i>Bundle Details: <span id="inspectParentTag" class="text-primary"></span>
+                </h6>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <div class="row g-2 p-3 bg-light rounded-2 mb-3 small">
+                    <div class="col-md-4"><strong>Model:</strong> <span id="inspectModel"></span></div>
+                    <div class="col-md-4"><strong>Status:</strong> <span id="inspectStatus" class="text-uppercase fw-bold"></span></div>
+                    <div class="col-md-4"><strong>Bundle Warranty:</strong> <span id="inspectWarranty"></span></div>
+                    <div class="col-md-6"><strong>Bill No:</strong> <span id="inspectBill"></span></div>
+                    <div class="col-md-6"><strong>Vendor:</strong> <span id="inspectVendor"></span></div>
+                </div>
+
+                <div class="table-responsive">
+                    <table class="table table-sm table-bordered align-middle mb-0 small">
+                        <thead class="table-light">
+                            <tr>
+                                <th>#</th>
+                                <th>Component</th>
+                                <th>Spec / Make</th>
+                                <th>Serial Number</th>
+                                <th>Warranty Upto</th>
+                                <th>Status</th>
+                            </tr>
+                        </thead>
+                        <tbody id="inspectComponentsBody"></tbody>
+                    </table>
+                </div>
+            </div>
+            <div class="modal-footer border-top">
+                <button type="button" class="btn btn-secondary btn-sm px-3" data-bs-dismiss="modal">Close</button>
+            </div>
+        </div>
+    </div>
+</div>
+
 <div class="modal fade" id="manageModal" tabindex="-1" aria-hidden="true" data-bs-backdrop="static">
     <div class="modal-dialog modal-dialog-centered">
         <div class="modal-content border-0 shadow-lg rounded-3">

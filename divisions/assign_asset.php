@@ -43,7 +43,7 @@ if (!function_exists('getItemDetailIcon')) {
                 return 'bi-hdd-stack'; 
             case (str_contains($name, 'router')):
                 return 'bi-router';
-            case (str_contains($name, 'computer') || str_contains($name, 'desktop')):
+            case (str_contains($name, 'computer') || str_contains($name, 'desktop') || str_contains($name, 'assembled')):
                 return 'bi-pc-display';
             case (str_contains($name, 'laptop')):
                 return 'bi-laptop';
@@ -82,45 +82,51 @@ $user_id = $_SESSION['user_id'] ?? 0;
 if ($role !== 'SuperAdmin' && isset($_POST['assign'])) {
     $dispatch_detail_id = (int)($_POST['dispatch_detail_id'] ?? 0);
     $stock_detail_id    = (int)($_POST['stock_detail_id'] ?? 0);
+    $assembled_pc_id    = (int)($_POST['assembled_pc_id'] ?? 0);
     $division_asset_id  = strtoupper(trim($_POST['division_asset_id'] ?? ''));
     $unit_index         = (int)($_POST['unit_index'] ?? 0);
     $opened_unit        = trim($_POST['opened_unit'] ?? '');
 
-    if (!empty($division_asset_id)) {
+    if (!empty($division_asset_id) && $dispatch_detail_id > 0 && ($stock_detail_id > 0 || $assembled_pc_id > 0)) {
         if (!empty($opened_unit)) {
             $_SESSION['open_unit_code'] = $opened_unit;
         }
 
         $conn->begin_transaction(); 
         try {
+            $stockParam = ($stock_detail_id > 0) ? $stock_detail_id : null;
+            $asmParam   = ($assembled_pc_id > 0) ? $assembled_pc_id : null;
+
             // 1. Insert into division_assets
             $insert = $conn->prepare("
                 INSERT INTO division_assets 
-                (dispatch_detail_id, stock_detail_id, division_asset_id, assigned_by, unit_index) 
-                VALUES (?, ?, ?, ?, ?)
+                (dispatch_detail_id, stock_detail_id, assembled_pc_id, division_asset_id, assigned_by, unit_index) 
+                VALUES (?, ?, ?, ?, ?, ?)
             ");
-            $insert->bind_param("iisii", $dispatch_detail_id, $stock_detail_id, $division_asset_id, $user_id, $unit_index);
+            $insert->bind_param("iiisii", $dispatch_detail_id, $stockParam, $asmParam, $division_asset_id, $user_id, $unit_index);
             $insert->execute();
 
-            // 2. Check stock exhaustion
-            $statusCheck = $conn->prepare("
-                SELECT 
-                    sd.quantity AS total_stock,
-                    (SELECT SUM(dd.quantity) FROM dispatch_details dd WHERE dd.stock_detail_id = sd.id) AS total_dispatched
-                FROM stock_details sd
-                WHERE sd.id = ?
-            ");
-            $statusCheck->bind_param("i", $stock_detail_id);
-            $statusCheck->execute();
-            $statusRes = $statusCheck->get_result()->fetch_assoc();
+            // 2. Check stock exhaustion only for regular stock items
+            if ($stock_detail_id > 0) {
+                $statusCheck = $conn->prepare("
+                    SELECT 
+                        sd.quantity AS total_stock,
+                        (SELECT SUM(dd.quantity) FROM dispatch_details dd WHERE dd.stock_detail_id = sd.id) AS total_dispatched
+                    FROM stock_details sd
+                    WHERE sd.id = ?
+                ");
+                $statusCheck->bind_param("i", $stock_detail_id);
+                $statusCheck->execute();
+                $statusRes = $statusCheck->get_result()->fetch_assoc();
 
-            if ($statusRes['total_dispatched'] >= $statusRes['total_stock']) {
-                $update = $conn->prepare("UPDATE stock_details SET status='dispatched' WHERE id=?");
-            } else {
-                $update = $conn->prepare("UPDATE stock_details SET status='available' WHERE id=?");
+                if ((int)($statusRes['total_dispatched'] ?? 0) >= (int)($statusRes['total_stock'] ?? 0)) {
+                    $update = $conn->prepare("UPDATE stock_details SET status='dispatched' WHERE id=?");
+                } else {
+                    $update = $conn->prepare("UPDATE stock_details SET status='available' WHERE id=?");
+                }
+                $update->bind_param("i", $stock_detail_id);
+                $update->execute();
             }
-            $update->bind_param("i", $stock_detail_id);
-            $update->execute();
 
             $conn->commit();
 
@@ -140,54 +146,100 @@ if ($role !== 'SuperAdmin' && isset($_POST['assign'])) {
     }
 }
 
-// /* ================= FETCH DISPATCHED ITEMS ================= */
-// $whereClause = ($role === 'SuperAdmin') ? "WHERE sd.status NOT IN ('disposed')" : "WHERE dm.division_id = ? AND sd.status NOT IN ('disposed')";
-/* ================= FETCH DISPATCHED ITEMS ================= */
-// Added dm.status = 'active' to match your validation query
-$whereClause = ($role === 'SuperAdmin') 
-    ? "WHERE dm.status = 'active' AND sd.status NOT IN ('disposed')" 
-    : "WHERE dm.division_id = ? AND dm.status = 'active' AND sd.status NOT IN ('disposed')";
+/* ================= FETCH DISPATCHED ITEMS (STOCK + ASSEMBLED PCs) ================= */
+$divFilter = ($role === 'SuperAdmin') ? "" : " AND dm.division_id = ?";
+
 $sql = "
-    SELECT
-        dd.id AS dispatch_detail_id,
-        sd.id AS stock_detail_id,
-        sd.serial_number,
-        sd.bill_no,
-        v.vendor_name,
-        dm.dispatch_date,
-        im.item_name,
-        im.stock_type,
-        (dd.quantity - IFNULL(dd.returned_quantity, 0)) AS effective_quantity,
-        dd.quantity AS original_quantity,
-        IFNULL(dd.returned_quantity, 0) AS returned_quantity,
-        u.unit_name,
-        u.unit_code,
-        IFNULL(da_assigned.assigned_indices, '') AS assigned_indices,
-        IFNULL(da_assigned.assigned_count, 0) AS assigned_count
-    FROM dispatch_details dd
-    JOIN dispatch_master dm ON dm.id = dd.dispatch_id
-    JOIN units u ON u.id = dm.unit_id
-    JOIN stock_details sd ON sd.id = dd.stock_detail_id
-    JOIN items_master im ON sd.stock_item_id = im.id
-    LEFT JOIN vendors v ON v.id = sd.vendor_id
-    LEFT JOIN (
+    SELECT * FROM (
         SELECT
-            dispatch_detail_id,
-            COUNT(*) AS assigned_count,
-            GROUP_CONCAT(unit_index) AS assigned_indices
-        FROM division_assets
-        GROUP BY dispatch_detail_id
-    ) da_assigned ON da_assigned.dispatch_detail_id = dd.id
-    $whereClause
-    HAVING (effective_quantity - assigned_count) > 0
-    ORDER BY dm.dispatch_date DESC
+            dd.id AS dispatch_detail_id,
+            sd.id AS stock_detail_id,
+            NULL AS assembled_pc_id,
+            'stock' AS record_source,
+            sd.serial_number,
+            sd.bill_no,
+            v.vendor_name,
+            dm.dispatch_date,
+            im.item_name,
+            mdl.model_name,
+            im.stock_type,
+            (dd.quantity - IFNULL(dd.returned_quantity, 0)) AS effective_quantity,
+            dd.quantity AS original_quantity,
+            IFNULL(dd.returned_quantity, 0) AS returned_quantity,
+            u.unit_name,
+            u.unit_code,
+            IFNULL(da_assigned.assigned_indices, '') AS assigned_indices,
+            IFNULL(da_assigned.assigned_count, 0) AS assigned_count
+        FROM dispatch_details dd
+        JOIN dispatch_master dm ON dm.id = dd.dispatch_id
+        JOIN units u ON u.id = dm.unit_id
+        JOIN stock_details sd ON sd.id = dd.stock_detail_id
+        JOIN items_master im ON sd.stock_item_id = im.id
+        LEFT JOIN item_models mdl ON mdl.id = sd.model_id
+        LEFT JOIN vendors v ON v.id = sd.vendor_id
+        LEFT JOIN (
+            SELECT
+                dispatch_detail_id,
+                COUNT(*) AS assigned_count,
+                GROUP_CONCAT(unit_index) AS assigned_indices
+            FROM division_assets
+            GROUP BY dispatch_detail_id
+        ) da_assigned ON da_assigned.dispatch_detail_id = dd.id
+        WHERE dd.stock_detail_id IS NOT NULL
+          AND dm.status = 'active'
+          AND sd.status NOT IN ('disposed')
+          $divFilter
+
+        UNION ALL
+
+        SELECT
+            dd.id AS dispatch_detail_id,
+            NULL AS stock_detail_id,
+            ap.id AS assembled_pc_id,
+            'assembled' AS record_source,
+            ap.parent_asset_id AS serial_number,
+            ap.bill_no,
+            v.vendor_name,
+            dm.dispatch_date,
+            COALESCE(im.item_name, 'Assembled PC') AS item_name,
+            mdl.model_name,
+            'serial' AS stock_type,
+            GREATEST(0, 1 - IFNULL(dd.returned_quantity, 0)) AS effective_quantity,
+            1 AS original_quantity,
+            IFNULL(dd.returned_quantity, 0) AS returned_quantity,
+            u.unit_name,
+            u.unit_code,
+            IFNULL(da_assigned.assigned_indices, '') AS assigned_indices,
+            IFNULL(da_assigned.assigned_count, 0) AS assigned_count
+        FROM dispatch_details dd
+        JOIN dispatch_master dm ON dm.id = dd.dispatch_id
+        JOIN units u ON u.id = dm.unit_id
+        JOIN assembled_pcs ap ON ap.id = dd.assembled_pc_id
+        LEFT JOIN items_master im ON ap.item_master_id = im.id
+        LEFT JOIN item_models mdl ON ap.model_id = mdl.id
+        LEFT JOIN vendors v ON v.id = ap.vendor_id
+        LEFT JOIN (
+            SELECT
+                dispatch_detail_id,
+                COUNT(*) AS assigned_count,
+                GROUP_CONCAT(unit_index) AS assigned_indices
+            FROM division_assets
+            GROUP BY dispatch_detail_id
+        ) da_assigned ON da_assigned.dispatch_detail_id = dd.id
+        WHERE dd.assembled_pc_id IS NOT NULL
+          AND dm.status = 'active'
+          AND ap.status NOT IN ('scrapped')
+          $divFilter
+    ) AS combined_dispatches
+    WHERE (effective_quantity - assigned_count) > 0
+    ORDER BY dispatch_date DESC, dispatch_detail_id DESC
 ";
 
 if ($role === 'SuperAdmin') {
     $result = $conn->query($sql);
 } else {
     $stmt = $conn->prepare($sql);
-    $stmt->bind_param("i", $division_id);
+    $stmt->bind_param("ii", $division_id, $division_id);
     $stmt->execute();
     $result = $stmt->get_result();
 }
@@ -198,7 +250,9 @@ $total_rows_count = 0;
 
 while ($row = $result->fetch_assoc()) {
     $unit_code = $row['unit_code'];
-    $item_name = $row['item_name'];
+    $isAssembled = (($row['record_source'] ?? '') === 'assembled');
+    $modelLabel = trim((string)($row['model_name'] ?? ''));
+    $groupTitle = ($isAssembled && $modelLabel !== '') ? $modelLabel : $row['item_name'];
     $assigned_indices = array_filter(explode(',', $row['assigned_indices']));
 
     if ($row['stock_type'] === 'non_serial') {
@@ -209,14 +263,14 @@ while ($row = $result->fetch_assoc()) {
             if (!in_array((string)$i, $assigned_indices, true)) {
                 $rowCopy = $row; 
                 $rowCopy['unit_index'] = $i;
-                $grouped[$unit_code][$item_name][] = $rowCopy;
+                $grouped[$unit_code][$groupTitle][] = $rowCopy;
                 $total_rows_count++;
             }
         }
     } else {
         if (!in_array("0", $assigned_indices, true) && count($assigned_indices) === 0) {
             $row['unit_index'] = 0; 
-            $grouped[$unit_code][$item_name][] = $row;
+            $grouped[$unit_code][$groupTitle][] = $row;
             $total_rows_count++;
         }
     }
@@ -294,23 +348,23 @@ ob_start();
                     <div id="collapse-unit-<?= $unitIndex ?>" class="accordion-collapse collapse <?= $is_opened ? 'show' : '' ?>" aria-labelledby="heading-unit-<?= $unitIndex ?>" data-bs-parent="#unitAccordion">
                         <div class="accordion-body p-4 bg-white d-flex flex-column gap-4 border-top">
                             
-                            <?php foreach ($items_by_name as $item_name => $items): 
+                            <?php foreach ($items_by_name as $group_title => $items): 
                                 // Restart SL counter for every item block type
                                 $sl = 1; 
                                 $first = $items[0];
-                                $itemIcon = getItemDetailIcon($item_name);
+                                $itemIcon = getItemDetailIcon($first['item_name'] ?? $group_title, $group_title);
                                 ?>
                                 <div class="item-block border rounded-3 overflow-hidden">
-                                    <div class="bg-light px-3 py-2 border-bottom d-flex flex-column flex-sm-row justify-content-between align-items-start align-items-sm-center gap-2">
-                                        <div>
+                                    <div class="bg-light px-3 py-2 border-bottom d-flex flex-column flex-lg-row justify-content-between align-items-start align-items-lg-center gap-2">
+                                        <div class="item-block-header-left">
                                             <i class="bi <?= $itemIcon ?> text-muted me-1"></i>
-                                            <span class="fw-bold text-dark sub-item-title small"><?= htmlspecialchars($item_name) ?></span>
+                                            <span class="fw-bold text-dark sub-item-title small"><?= htmlspecialchars($group_title) ?></span>
                                             <span class="badge bg-white text-secondary border ms-1 rounded-pill extra-small"><?= count($items) ?> items</span>
                                         </div>
-                                        <div class="extra-small text-muted">
+                                        <div class="extra-small text-muted item-block-header-right">
                                             <strong>Dispatch Date:</strong> <span class="text-dark fw-medium"><?= !empty($first['dispatch_date']) ? date('d M Y', strtotime($first['dispatch_date'])) : '-' ?></span> | 
                                             <strong>Vendor:</strong> <?= htmlspecialchars($first['vendor_name'] ?? 'N/A') ?> | 
-                                            <strong>Bill:</strong> <?= htmlspecialchars($first['bill_no']) ?>
+                                            <strong>Bill:</strong> <?= htmlspecialchars($first['bill_no'] ?? '-') ?>
                                         </div>
                                     </div>
                                     
@@ -318,25 +372,36 @@ ob_start();
                                         <table class="table table-custom table-hover align-middle mb-0">
                                             <thead>
                                                 <tr class="text-uppercase tracking-wider">
-                                                    <th class="ps-3" width="70">SL</th>
-                                                    <th>Serial / Unit Specifier</th>
+                                                    <th class="ps-3 col-sl">SL</th>
+                                                    <th class="col-specifier">Serial / Unit Specifier</th>
                                                     <?php if ($role !== 'SuperAdmin'): ?>
-                                                        <th class="asset-col">Internal Asset ID</th>
+                                                        <th class="asset-col col-asset">Internal Asset ID</th>
                                                     <?php endif; ?>
                                                 </tr>
                                             </thead>
                                             <tbody>
-                                                <?php foreach ($items as $row): ?>
+                                                <?php foreach ($items as $row): 
+                                                    $isAsmRow = (($row['record_source'] ?? '') === 'assembled');
+                                                ?>
                                                 <tr class="asset-row">
                                                     <td class="ps-3 text-secondary font-monospace sl-cell extra-small"><?= sprintf("%02d", $sl++) ?></td>
-                                                    <td>
-                                                        <?php if($row['stock_type'] === 'non_serial'): ?>
-                                                            <span class="badge bg-light text-dark border border-dashed extra-small"><i class="bi bi-box-seam me-1 text-muted"></i>Bulk Unit (Idx: <?= $row['unit_index'] ?>)</span>
-                                                        <?php else: ?>
-                                                            <span class="serial-badge text-uppercase">
-                                                                <?= htmlspecialchars(strtoupper($row['serial_number'] ?? '-')) ?>
-                                                            </span>
-                                                        <?php endif; ?>
+                                                    <td class="specifier-cell">
+                                                        <div class="d-flex align-items-center flex-wrap gap-1">
+                                                            <?php if($row['stock_type'] === 'non_serial'): ?>
+                                                                <span class="badge bg-light text-dark border border-dashed extra-small"><i class="bi bi-box-seam me-1 text-muted"></i>Bulk Unit (Idx: <?= $row['unit_index'] ?>)</span>
+                                                            <?php elseif($isAsmRow): ?>
+                                                                <span class="serial-badge text-uppercase">
+                                                                    <?= htmlspecialchars(strtoupper($row['serial_number'] ?? '-')) ?>
+                                                                </span>
+                                                                <span class="badge bg-info-subtle text-dark border fw-semibold asm-type-badge">
+                                                                    <?= htmlspecialchars($row['item_name'] ?? 'Assembled PC') ?>
+                                                                </span>
+                                                            <?php else: ?>
+                                                                <span class="serial-badge text-uppercase">
+                                                                    <?= htmlspecialchars(strtoupper($row['serial_number'] ?? '-')) ?>
+                                                                </span>
+                                                            <?php endif; ?>
+                                                        </div>
                                                     </td>
 
                                                     <?php if ($role !== 'SuperAdmin'): ?>
@@ -353,9 +418,10 @@ ob_start();
 
                                                                     <input type="text" name="division_asset_id" class="form-control asset-id-input text-uppercase fw-medium extra-small" placeholder="CEC/CSE/CSL01/2026-27/01" required autocomplete="off">
 
-                                                                    <input type="hidden" name="dispatch_detail_id" value="<?= $row['dispatch_detail_id'] ?>">
-                                                                    <input type="hidden" name="stock_detail_id" value="<?= $row['stock_detail_id'] ?>">
-                                                                    <input type="hidden" name="unit_index" value="<?= $row['unit_index'] ?>">
+                                                                    <input type="hidden" name="dispatch_detail_id" value="<?= (int)$row['dispatch_detail_id'] ?>">
+                                                                    <input type="hidden" name="stock_detail_id" value="<?= (int)($row['stock_detail_id'] ?? 0) ?>">
+                                                                    <input type="hidden" name="assembled_pc_id" value="<?= (int)($row['assembled_pc_id'] ?? 0) ?>">
+                                                                    <input type="hidden" name="unit_index" value="<?= (int)$row['unit_index'] ?>">
                                                                     <input type="hidden" name="opened_unit" value="<?= htmlspecialchars($unit_code) ?>">
 
                                                                     <button type="submit" name="assign" class="btn btn-navy px-3 fw-semibold extra-small">Assign</button>
@@ -451,6 +517,19 @@ document.addEventListener('DOMContentLoaded', function () {
         color: #ffffff;
     }
 
+    .table-custom {
+        table-layout: fixed;
+        width: 100%;
+    }
+    .table-custom .col-sl {
+        width: 70px;
+    }
+    .table-custom .col-specifier {
+        width: 34%;
+    }
+    .table-custom .col-asset {
+        width: auto;
+    }
     .table-custom thead th { 
         background-color: #f8fafc; 
         border-bottom: 1px solid var(--border-color); 
@@ -469,6 +548,24 @@ document.addEventListener('DOMContentLoaded', function () {
     }
     .table-custom tbody td { 
         padding: 0.65rem 0.75rem; 
+    }
+
+    .asm-type-badge {
+        font-size: 0.7rem;
+        padding: 0.25rem 0.55rem;
+        border-radius: 4px;
+        white-space: nowrap;
+    }
+
+    @media (min-width: 992px) {
+        .item-block-header-left {
+            width: calc(34% - 12px);
+            flex-shrink: 0;
+        }
+        .item-block-header-right {
+            flex: 1 1 auto;
+            text-align: left;
+        }
     }
     
     .accordion-button:not(.collapsed) { 
@@ -493,6 +590,7 @@ document.addEventListener('DOMContentLoaded', function () {
         display: inline-block; 
         border-radius: 4px; 
         border: 1px solid #d0deea; 
+        white-space: nowrap;
     }
     
     .border-dashed { 

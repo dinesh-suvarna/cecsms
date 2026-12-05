@@ -17,7 +17,7 @@ function getAssetIcon(string $itemName, $category = '') {
     $cat  = strtolower($category);
     
     switch (true) {
-        case (strpos($name, 'computer') !== false || strpos($name, 'desktop') !== false || $cat === 'computer'):
+        case (strpos($name, 'computer') !== false || strpos($name, 'desktop') !== false || strpos($name, 'assembled') !== false || $cat === 'computer'):
             return 'bi-pc-display';
         case (strpos($name, 'laptop') !== false):
             return 'bi-laptop';
@@ -63,6 +63,8 @@ if ($division_id > 0) {
 }
 
 /* ================= FETCH ANALYTICS ================= */
+$divFilterSql = ($role !== 'SuperAdmin') ? " AND dm.division_id = " . (int)$division_id : "";
+
 // 1. KPI Metrics
 $stats_query = "SELECT 
     COUNT(da.id) as total,
@@ -74,35 +76,68 @@ $stats_query = "SELECT
     LEFT JOIN repairs r ON sd.id = r.stock_detail_id AND r.resolution_notes IS NULL
     LEFT JOIN dispatch_details dd ON dd.id = da.dispatch_detail_id
     LEFT JOIN dispatch_master dm ON dm.id = dd.dispatch_id
-    WHERE 1=1 ";
-
-if ($role !== 'SuperAdmin') {
-    $stats_query .= " AND dm.division_id = $division_id";
-}
+    WHERE 1=1 " . $divFilterSql;
 
 $stats_result = $conn->query($stats_query);
 $stats = $stats_result ? $stats_result->fetch_assoc() : ['total'=>0, 'active'=>0, 'pending'=>0, 'in_repair'=>0];
 
-// 2. Asset Distribution (Categories & Icons)
-$dist_query = "SELECT im.item_name, im.category, COUNT(*) as count 
-    FROM division_assets da
-    JOIN stock_details sd ON sd.id = da.stock_detail_id
-    JOIN items_master im ON im.id = sd.stock_item_id
-    LEFT JOIN dispatch_details dd ON dd.id = da.dispatch_detail_id
-    LEFT JOIN dispatch_master dm ON dm.id = dd.dispatch_id
-    WHERE da.status = 'assigned' " . ($role !== 'SuperAdmin' ? " AND dm.division_id = $division_id" : "") . "
-    GROUP BY im.item_name, im.category ORDER BY count DESC";
+// 2. Asset Distribution (Stock + Assembled PCs)
+$dist_query = "SELECT item_name, category, SUM(cnt) AS count
+    FROM (
+        SELECT im.item_name, im.category, COUNT(*) AS cnt
+        FROM division_assets da
+        JOIN stock_details sd ON sd.id = da.stock_detail_id
+        JOIN items_master im ON im.id = sd.stock_item_id
+        LEFT JOIN dispatch_details dd ON dd.id = da.dispatch_detail_id
+        LEFT JOIN dispatch_master dm ON dm.id = dd.dispatch_id
+        WHERE da.status = 'assigned'
+          AND da.stock_detail_id IS NOT NULL " . $divFilterSql . "
+        GROUP BY im.item_name, im.category
+
+        UNION ALL
+
+        SELECT COALESCE(im.item_name, 'Assembled PC') AS item_name,
+               COALESCE(im.category, 'Computer') AS category,
+               COUNT(*) AS cnt
+        FROM division_assets da
+        JOIN assembled_pcs ap ON ap.id = da.assembled_pc_id
+        LEFT JOIN items_master im ON im.id = ap.item_master_id
+        LEFT JOIN dispatch_details dd ON dd.id = da.dispatch_detail_id
+        LEFT JOIN dispatch_master dm ON dm.id = dd.dispatch_id
+        WHERE da.status = 'assigned'
+          AND da.assembled_pc_id IS NOT NULL " . $divFilterSql . "
+        GROUP BY COALESCE(im.item_name, 'Assembled PC'), COALESCE(im.category, 'Computer')
+    ) AS combined_dist
+    GROUP BY item_name, category
+    ORDER BY count DESC";
 $distribution = $conn->query($dist_query);
 
-// 3. Pending Lifecycle Requests
-$req_query = "SELECT da.id, da.division_asset_id, im.item_name, im.category, da.status, da.assigned_at
-    FROM division_assets da
-    JOIN stock_details sd ON sd.id = da.stock_detail_id
-    JOIN items_master im ON im.id = sd.stock_item_id
-    LEFT JOIN dispatch_details dd ON dd.id = da.dispatch_detail_id
-    LEFT JOIN dispatch_master dm ON dm.id = dd.dispatch_id
-    WHERE da.status LIKE '%_requested' " . ($role !== 'SuperAdmin' ? " AND dm.division_id = $division_id" : "") . "
-    ORDER BY da.id DESC LIMIT 6";
+// 3. Pending Lifecycle Requests (Stock + Assembled PCs)
+$req_query = "SELECT * FROM (
+        SELECT da.id, da.division_asset_id, im.item_name, im.category, da.status, da.assigned_at
+        FROM division_assets da
+        JOIN stock_details sd ON sd.id = da.stock_detail_id
+        JOIN items_master im ON im.id = sd.stock_item_id
+        LEFT JOIN dispatch_details dd ON dd.id = da.dispatch_detail_id
+        LEFT JOIN dispatch_master dm ON dm.id = dd.dispatch_id
+        WHERE da.status LIKE '%_requested'
+          AND da.stock_detail_id IS NOT NULL " . $divFilterSql . "
+
+        UNION ALL
+
+        SELECT da.id, da.division_asset_id,
+               COALESCE(im.item_name, 'Assembled PC') AS item_name,
+               COALESCE(im.category, 'Computer') AS category,
+               da.status, da.assigned_at
+        FROM division_assets da
+        JOIN assembled_pcs ap ON ap.id = da.assembled_pc_id
+        LEFT JOIN items_master im ON im.id = ap.item_master_id
+        LEFT JOIN dispatch_details dd ON dd.id = da.dispatch_detail_id
+        LEFT JOIN dispatch_master dm ON dm.id = dd.dispatch_id
+        WHERE da.status LIKE '%_requested'
+          AND da.assembled_pc_id IS NOT NULL " . $divFilterSql . "
+    ) AS combined_reqs
+    ORDER BY id DESC LIMIT 6";
 $recent_requests = $conn->query($req_query);
 
 // 4. Asset Health Metrics
@@ -115,7 +150,7 @@ $health_query = "SELECT
     LEFT JOIN repairs r ON sd.id = r.stock_detail_id AND r.resolution_notes IS NULL
     LEFT JOIN dispatch_details dd ON dd.id = da.dispatch_detail_id
     LEFT JOIN dispatch_master dm ON dm.id = dd.dispatch_id
-    WHERE 1=1 " . ($role !== 'SuperAdmin' ? " AND dm.division_id = $division_id" : "");
+    WHERE 1=1 " . $divFilterSql;
 $health_data = $conn->query($health_query)->fetch_assoc();
 
 // 5. Recent Activity Logs
@@ -124,7 +159,7 @@ $log_query = "SELECT al.action_type, al.created_at, im.item_name, al.notes, r.ve
     JOIN stock_details sd ON al.asset_id = sd.id
     JOIN items_master im ON sd.stock_item_id = im.id
     LEFT JOIN repairs r ON sd.id = r.stock_detail_id
-    WHERE 1=1 " . ($role !== 'SuperAdmin' ? " AND al.performed_by = {$user_id}" : "") . "
+    WHERE 1=1 " . ($role !== 'SuperAdmin' ? " AND al.performed_by = " . (int)$user_id : "") . "
     ORDER BY al.created_at DESC LIMIT 6";
 $recent_logs = $conn->query($log_query);
 

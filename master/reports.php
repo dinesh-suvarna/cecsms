@@ -85,22 +85,45 @@ $unit_cond_dm = $f_unit ? " AND dm.unit_id = '$f_unit'" : "";
 $unit_cond_fs = $f_unit ? " AND fs.unit_id = '$f_unit'" : "";
 $unit_cond_es = $f_unit ? " AND es.unit_id = '$f_unit'" : "";
 
-// Computer / IT Stock Query 
+// Computer / IT Stock Query (Stock + Assembled PCs)
 if (empty($f_cats) || in_array('computer', $f_cats)) {
     $union_queries[] = "
         SELECT 
             'Computer/IT' AS stock_type, 
-            im.item_name, 
-            COUNT(da.id) AS total_quantity
-        FROM division_assets da
-        JOIN stock_details sd ON da.stock_detail_id = sd.id
-        JOIN items_master im ON sd.stock_item_id = im.id
-        JOIN dispatch_details dd ON da.dispatch_detail_id = dd.id
-        JOIN dispatch_master dm ON dd.dispatch_id = dm.id
-        WHERE da.status = 'assigned' 
-          AND sd.status = 'dispatched'
-          $inst_cond_dm $dept_cond_dm $unit_cond_dm
-        GROUP BY im.id, im.item_name
+            item_name, 
+            SUM(qty) AS total_quantity
+        FROM (
+            SELECT 
+                im.item_name, 
+                COUNT(da.id) AS qty
+            FROM division_assets da
+            JOIN stock_details sd ON da.stock_detail_id = sd.id
+            JOIN items_master im ON sd.stock_item_id = im.id
+            JOIN dispatch_details dd ON da.dispatch_detail_id = dd.id
+            JOIN dispatch_master dm ON dd.dispatch_id = dm.id
+            WHERE da.status = 'assigned' 
+              AND da.stock_detail_id IS NOT NULL
+              AND sd.status = 'dispatched'
+              $inst_cond_dm $dept_cond_dm $unit_cond_dm
+            GROUP BY im.id, im.item_name
+
+            UNION ALL
+
+            SELECT 
+                COALESCE(im.item_name, 'Assembled PC') AS item_name, 
+                COUNT(da.id) AS qty
+            FROM division_assets da
+            JOIN assembled_pcs ap ON da.assembled_pc_id = ap.id
+            LEFT JOIN items_master im ON ap.item_master_id = im.id
+            JOIN dispatch_details dd ON da.dispatch_detail_id = dd.id
+            JOIN dispatch_master dm ON dd.dispatch_id = dm.id
+            WHERE da.status = 'assigned' 
+              AND da.assembled_pc_id IS NOT NULL
+              AND ap.status != 'scrapped'
+              $inst_cond_dm $dept_cond_dm $unit_cond_dm
+            GROUP BY COALESCE(im.item_name, 'Assembled PC')
+        ) AS comp_combined
+        GROUP BY item_name
         HAVING total_quantity > 0
     ";
 }

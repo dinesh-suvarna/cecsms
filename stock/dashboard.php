@@ -34,6 +34,57 @@ $cat_stats = $conn->query("
     SELECT COUNT(DISTINCT category) as cat_count FROM items_master
 ")->fetch_assoc();
 
+// 5. ASSEMBLED PCs MERGED INTO VALUATION, LEDGER COUNT & DEPLOYED PCs
+$asm_stats = $conn->query("
+    SELECT 
+        COALESCE(SUM(amount), 0) AS asm_value,
+        COUNT(*) AS asm_records,
+        SUM(CASE WHEN LOWER(TRIM(status)) = 'dispatched' THEN 1 ELSE 0 END) AS dispatched_asm_pcs
+    FROM assembled_pcs
+")->fetch_assoc();
+
+// 6. COMPUTERS & ASSEMBLED PCs CURRENTLY IN STOCK (NOT DISPATCHED)
+$in_stock_pcs = $conn->query("
+    SELECT
+        (
+            SELECT COALESCE(SUM(
+                CASE
+                    WHEN im.stock_type = 'serial' THEN
+                        CASE WHEN sd.status = 'available' THEN 1 ELSE 0 END
+                    ELSE
+                        CASE
+                            WHEN sd.status <> 'disposed' THEN
+                                GREATEST(
+                                    0,
+                                    sd.quantity - COALESCE((
+                                        SELECT SUM(dd.quantity - COALESCE(dd.returned_quantity, 0))
+                                        FROM dispatch_details dd
+                                        WHERE dd.stock_detail_id = sd.id
+                                    ), 0)
+                                )
+                            ELSE 0
+                        END
+                END
+            ), 0)
+            FROM stock_details sd
+            INNER JOIN items_master im ON sd.stock_item_id = im.id
+            WHERE LOWER(TRIM(im.category)) = 'computer'
+        )
+        +
+        (
+            SELECT COUNT(*)
+            FROM assembled_pcs ap
+            WHERE ap.parent_asset_id IS NOT NULL
+              AND TRIM(ap.parent_asset_id) != ''
+              AND LOWER(TRIM(COALESCE(ap.status, ''))) NOT IN ('dispatched', 'scrapped', 'disposed', 'maintenance', 'repair')
+        ) AS available_pc_stock
+")->fetch_assoc();
+
+$total_valuation_inr = (float)($stock_stats['total_inventory_value'] ?? 0) + (float)($asm_stats['asm_value'] ?? 0);
+$total_ledger_rows   = (int)($stock_stats['total_records'] ?? 0) + (int)($asm_stats['asm_records'] ?? 0);
+$total_pc_deployed   = (int)($comp_stats['total_comps'] ?? 0) + (int)($asm_stats['dispatched_asm_pcs'] ?? 0);
+$pc_in_stock_count   = (int)($in_stock_pcs['available_pc_stock'] ?? 0);
+
 $page_title = "Executive Asset Overview";
 $page_icon  = "bi-shield-check";
 
@@ -137,6 +188,7 @@ ob_start();
 .metric-card.success::after { background-color: var(--erp-success); }
 .metric-card.info::after { background-color: var(--erp-info); }
 .metric-card.warning::after { background-color: var(--erp-warning); }
+.metric-card.purple::after { background-color: var(--erp-purple); }
 
 .metric-header {
     display: flex;
@@ -295,9 +347,9 @@ ob_start();
     </div>
 
     <!-- METRICS GRID -->
-    <div class="row g-3 mb-4">
+    <div class="row g-3 row-cols-1 row-cols-md-2 row-cols-xl-5 mb-4">
         <!-- Valuation -->
-        <div class="col-xl-3 col-md-6">
+        <div class="col">
             <div class="erp-card metric-card primary">
                 <div>
                     <div class="metric-header">
@@ -305,20 +357,20 @@ ob_start();
                         <i class="bi bi-currency-rupee text-muted fs-5"></i>
                     </div>
                     <div class="metric-value-lg">
-                        <?= inr($stock_stats['total_inventory_value'] / 100000, true) ?> Lakhs
+                        <?= inr($total_valuation_inr / 100000, true) ?> Lakhs
                     </div>
                 </div>
                 <div>
                     <hr class="metric-divider">
                     <div class="metric-footer">
-                        <span>Across <?= inr($stock_stats['total_records']) ?> total ledger entries</span>
+                        <span>Across <?= inr($total_ledger_rows) ?> total ledger entries</span>
                     </div>
                 </div>
             </div>
         </div>
 
         <!-- 30-Day Velocity -->
-        <div class="col-xl-3 col-md-6">
+        <div class="col">
             <div class="erp-card metric-card success">
                 <div>
                     <div class="metric-header">
@@ -339,7 +391,7 @@ ob_start();
         </div>
 
         <!-- Deployed Workstations -->
-        <div class="col-xl-3 col-md-6">
+        <div class="col">
             <div class="erp-card metric-card info">
                 <div>
                     <div class="metric-header">
@@ -347,7 +399,7 @@ ob_start();
                         <i class="bi bi-pc-display text-info fs-5"></i>
                     </div>
                     <div class="metric-value-lg">
-                        <?= inr($comp_stats['total_comps'] ?? 0) ?> <span class="fs-6 text-muted fw-normal">Active</span>
+                        <?= inr($total_pc_deployed) ?> <span class="fs-6 text-muted fw-normal">Active</span>
                     </div>
                 </div>
                 <div>
@@ -359,8 +411,29 @@ ob_start();
             </div>
         </div>
 
+        <!-- PCs in Stock (Not Dispatched) -->
+        <div class="col">
+            <div class="erp-card metric-card purple">
+                <div>
+                    <div class="metric-header">
+                        <span class="metric-title">PCs in Stock</span>
+                        <i class="bi bi-hdd-stack text-muted fs-5" style="color: var(--erp-purple) !important;"></i>
+                    </div>
+                    <div class="metric-value-lg">
+                        <?= inr($pc_in_stock_count) ?> <span class="fs-6 text-muted fw-normal">Available</span>
+                    </div>
+                </div>
+                <div>
+                    <hr class="metric-divider">
+                    <div class="metric-footer">
+                        <span>Ready in stock, not dispatched</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+
         <!-- Asset Classes -->
-        <div class="col-xl-3 col-md-6">
+        <div class="col">
             <div class="erp-card metric-card warning">
                 <div>
                     <div class="metric-header">

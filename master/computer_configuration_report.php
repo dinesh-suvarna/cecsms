@@ -42,43 +42,99 @@ if ($f_unit) {
 }
 $filter_display = !empty($filter_parts) ? implode(" | ", $filter_parts) : ($is_admin_view ? "All Institutions & Units" : "Division Inventory");
 
-// 2. Querying Stock, Assets & Hardware Specifications based on Actual Schema
+// 2. Querying Stock, Assembled PCs, Assets & Hardware Specifications
 $inst_cond = $f_inst ? " AND dm.institution_id = '$f_inst'" : "";
 $dept_cond = $f_dept ? " AND dm.division_id = '$f_dept'" : "";
 $unit_cond = $f_unit ? " AND dm.unit_id = '$f_unit'" : "";
 
-$search_cond = "";
-if ($f_search) {
-    $search_cond = " AND (
-        im.item_name LIKE '%$f_search%' OR 
-        m.model_name LIKE '%$f_search%' OR 
-        m.processor LIKE '%$f_search%' OR 
-        ss.processor LIKE '%$f_search%' OR 
-        sd.serial_number LIKE '%$f_search%' OR
-        da.division_asset_id LIKE '%$f_search%'
+$stock_search_cond = "";
+$asm_search_cond   = "";
+if ($f_search !== '') {
+    $safe_search = $conn->real_escape_string($f_search);
+    $stock_search_cond = " AND (
+        im.item_name LIKE '%$safe_search%' OR 
+        m.model_name LIKE '%$safe_search%' OR 
+        m.processor LIKE '%$safe_search%' OR 
+        ss.processor LIKE '%$safe_search%' OR 
+        sd.serial_number LIKE '%$safe_search%' OR
+        da.division_asset_id LIKE '%$safe_search%'
+    )";
+    $asm_search_cond = " AND (
+        COALESCE(im.item_name, 'Assembled PC') LIKE '%$safe_search%' OR 
+        m.model_name LIKE '%$safe_search%' OR 
+        m.processor LIKE '%$safe_search%' OR 
+        ap.parent_asset_id LIKE '%$safe_search%' OR
+        da.division_asset_id LIKE '%$safe_search%' OR
+        EXISTS (
+            SELECT 1 FROM assembled_pc_components c
+            WHERE c.assembled_pc_id = ap.id
+              AND (c.serial_number LIKE '%$safe_search%' OR c.component_spec LIKE '%$safe_search%')
+        )
     )";
 }
 
-// Query fetching each individual unit (Row-by-Row)
+// Query fetching each individual stock unit and assembled PC (Row-by-Row)
 $query = "
-    SELECT 
-        im.item_name,
-        COALESCE(m.model_name, 'Generic Model') AS model_name,
-        COALESCE(ss.processor, m.processor, 'N/A') AS processor,
-        COALESCE(ss.ram, m.ram, 'N/A') AS ram,
-        CONCAT_WS(' ', COALESCE(ss.storage_size, m.storage_size, ''), COALESCE(ss.storage_type, m.storage_type, '')) AS storage_info,
-        sd.serial_number,
-        COALESCE(da.division_asset_id, 'N/A') AS division_asset_id
-    FROM dispatch_master dm
-    JOIN dispatch_details dd ON dm.id = dd.dispatch_id
-    JOIN stock_details sd ON dd.stock_detail_id = sd.id
-    LEFT JOIN division_assets da ON dd.id = da.dispatch_detail_id AND sd.id = da.stock_detail_id
-    JOIN items_master im ON sd.stock_item_id = im.id
-    LEFT JOIN item_models m ON sd.model_id = m.id
-    LEFT JOIN stock_specifications ss ON sd.id = ss.stock_detail_id
-    LEFT JOIN units u ON dm.unit_id = u.id
-    WHERE im.category = 'Computer' $inst_cond $dept_cond $unit_cond $search_cond
-    ORDER BY im.item_name ASC, da.division_asset_id ASC
+    SELECT * FROM (
+        SELECT 
+            im.item_name,
+            COALESCE(m.model_name, 'Generic Model') AS model_name,
+            COALESCE(ss.processor, m.processor, 'N/A') AS processor,
+            COALESCE(ss.ram, m.ram, 'N/A') AS ram,
+            CONCAT_WS(' ', COALESCE(ss.storage_size, m.storage_size, ''), COALESCE(ss.storage_type, m.storage_type, '')) AS storage_info,
+            sd.serial_number,
+            COALESCE(da.division_asset_id, 'N/A') AS division_asset_id
+        FROM dispatch_master dm
+        JOIN dispatch_details dd ON dm.id = dd.dispatch_id
+        JOIN stock_details sd ON dd.stock_detail_id = sd.id
+        LEFT JOIN division_assets da ON dd.id = da.dispatch_detail_id AND sd.id = da.stock_detail_id
+        JOIN items_master im ON sd.stock_item_id = im.id
+        LEFT JOIN item_models m ON sd.model_id = m.id
+        LEFT JOIN stock_specifications ss ON sd.id = ss.stock_detail_id
+        LEFT JOIN units u ON dm.unit_id = u.id
+        WHERE im.category = 'Computer' $inst_cond $dept_cond $unit_cond $stock_search_cond
+
+        UNION ALL
+
+        SELECT 
+            COALESCE(im.item_name, 'Assembled PC') AS item_name,
+            COALESCE(m.model_name, 'Custom Build') AS model_name,
+            COALESCE(
+                (SELECT GROUP_CONCAT(c.component_spec SEPARATOR ', ')
+                 FROM assembled_pc_components c
+                 WHERE c.assembled_pc_id = ap.id
+                   AND (LOWER(c.component_type) LIKE '%cpu%' OR LOWER(c.component_type) LIKE '%processor%')),
+                m.processor,
+                'N/A'
+            ) AS processor,
+            COALESCE(
+                (SELECT GROUP_CONCAT(c.component_spec SEPARATOR ', ')
+                 FROM assembled_pc_components c
+                 WHERE c.assembled_pc_id = ap.id
+                   AND (LOWER(c.component_type) LIKE '%ram%' OR LOWER(c.component_type) LIKE '%memory%')),
+                m.ram,
+                'N/A'
+            ) AS ram,
+            COALESCE(
+                (SELECT GROUP_CONCAT(c.component_spec SEPARATOR ', ')
+                 FROM assembled_pc_components c
+                 WHERE c.assembled_pc_id = ap.id
+                   AND (LOWER(c.component_type) LIKE '%storage%' OR LOWER(c.component_type) LIKE '%ssd%' OR LOWER(c.component_type) LIKE '%hdd%' OR LOWER(c.component_type) LIKE '%nvme%')),
+                NULLIF(TRIM(CONCAT_WS(' ', COALESCE(m.storage_size, ''), COALESCE(m.storage_type, ''))), ''),
+                'N/A'
+            ) AS storage_info,
+            ap.parent_asset_id AS serial_number,
+            COALESCE(da.division_asset_id, 'N/A') AS division_asset_id
+        FROM dispatch_master dm
+        JOIN dispatch_details dd ON dm.id = dd.dispatch_id
+        JOIN assembled_pcs ap ON dd.assembled_pc_id = ap.id
+        LEFT JOIN division_assets da ON dd.id = da.dispatch_detail_id AND ap.id = da.assembled_pc_id
+        LEFT JOIN items_master im ON ap.item_master_id = im.id
+        LEFT JOIN item_models m ON ap.model_id = m.id
+        LEFT JOIN units u ON dm.unit_id = u.id
+        WHERE ap.status != 'scrapped' $inst_cond $dept_cond $unit_cond $asm_search_cond
+    ) AS combined_configs
+    ORDER BY item_name ASC, division_asset_id ASC
 ";
 
 $result = $conn->query($query);
@@ -283,7 +339,6 @@ ob_start();
             display: table-header-group !important;
         }
 
-        /* Remove pills effect in print */
         .config-badge {
             background: transparent !important;
             border: none !important;
@@ -558,3 +613,4 @@ function triggerPrint() {
 $content = ob_get_clean(); 
 include "../admin/adminlayout.php"; 
 ?>
+```[cite: 8]

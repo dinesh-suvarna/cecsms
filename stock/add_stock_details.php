@@ -204,7 +204,7 @@ if(isset($_POST['submit'])){
             } else {
                 $nullSerial = null;
                 $stmt->bind_param(
-                    "iiissssids s",
+                    "iiissssidss",
                     $item_id,
                     $model_id,$qty,
                     $nullSerial,$bill_no,

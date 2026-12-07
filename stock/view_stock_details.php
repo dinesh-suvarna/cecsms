@@ -51,11 +51,9 @@ if (!function_exists('getItemDetailIcon')) {
         $name = strtolower(trim($itemName ?? ''));
         $cat  = strtolower(trim($category ?? ''));
 
-        // Remove spaces, hyphens, underscores to match variations like "ip com", "access point", etc.
         $cleanName = str_replace([' ', '-', '_'], '', $name);
 
         switch (true) {
-            // 1. HIGH-PRIORITY SPECIFIC ITEM MATCHES
             case (
                 str_contains($cleanName, 'accesspoint') || 
                 str_contains($cleanName, 'ipcom') || 
@@ -108,7 +106,6 @@ if (!function_exists('getItemDetailIcon')) {
             case (str_contains($name, 'camera') || str_contains($name, 'cctv')):
                 return 'bi-camera-video';
 
-            // 2. CATEGORY FALLBACKS 
             case (str_contains($cat, 'computer')):
                 return 'bi-pc-display';
 
@@ -127,7 +124,18 @@ if (!function_exists('getItemDetailIcon')) {
     }
 }
 
-/* ---------- HELPER: KEYBOARD <-> MOUSE 0.00 COMBO INFERENCE & COMPLETE PC COST ---------- */
+/* ---------- HELPER: KEYBOARD <-> MOUSE 0.00 COMBO INFERENCE & CAPPED COMPLETE PC COST ---------- */
+if (!function_exists('makeBatchKey')) {
+    function makeBatchKey(int $vendorId, ?string $billNo, ?string $poNumber): string {
+        $bNorm  = strtoupper(trim((string)($billNo ?? '')));
+        $poNorm = strtoupper(trim((string)($poNumber ?? '')));
+        if ($vendorId <= 0 || $bNorm === '') {
+            return '';
+        }
+        return $vendorId . '|' . $bNorm . '|' . $poNorm;
+    }
+}
+
 if (!function_exists('getComboRole')) {
     function getComboRole(?string $itemName): ?string {
         $name = strtolower(trim($itemName ?? ''));
@@ -141,6 +149,24 @@ if (!function_exists('getComboRole')) {
             return 'mouse';
         }
         return null;
+    }
+}
+
+if (!function_exists('getPeripheralBucket')) {
+    function getPeripheralBucket(?string $itemName, ?string $category): string {
+        $name = strtolower(trim($itemName ?? ''));
+        $cat  = strtolower(trim($category ?? ''));
+
+        if (str_contains($name, 'monitor') || str_contains($name, 'display')) {
+            return 'monitor';
+        }
+        if (str_contains($name, 'keyboard')) {
+            return 'keyboard';
+        }
+        if (str_contains($name, 'mouse')) {
+            return 'mouse';
+        }
+        return $cat !== '' ? $cat : 'accessory';
     }
 }
 
@@ -235,9 +261,9 @@ if (!function_exists('resolveRowCostDisplay')) {
     }
 }
 
-if (!function_exists('buildPeripheralBatchLookup')) {
-    function buildPeripheralBatchLookup(mysqli $conn): array {
-        $lookup = [];
+if (!function_exists('buildPeripheralBatchBuckets')) {
+    function buildPeripheralBatchBuckets(mysqli $conn): array {
+        $bucketsByBatch = [];
         $sql = "
             SELECT
                 sd.vendor_id,
@@ -257,67 +283,85 @@ if (!function_exists('buildPeripheralBatchLookup')) {
                 OR LOWER(im.item_name) LIKE '%mouse%'
             )
             AND sd.amount IS NOT NULL
+            AND sd.amount > 0
         ";
         $res = $conn->query($sql);
         if ($res) {
             while ($r = $res->fetch_assoc()) {
-                $vendorId = (int)($r['vendor_id'] ?? 0);
-                $poNorm   = strtoupper(trim((string)($r['po_number'] ?? '')));
-                $billNorm = strtoupper(trim((string)($r['bill_no'] ?? '')));
-                if ($vendorId <= 0 || $billNorm === '') {
+                $batchKey = makeBatchKey(
+                    (int)($r['vendor_id'] ?? 0),
+                    $r['bill_no'] ?? '',
+                    $r['po_number'] ?? ''
+                );
+                if ($batchKey === '') {
                     continue;
                 }
 
-                $qty = (int)($r['quantity'] ?? 1);
+                $isNonSerial = (($r['stock_type'] ?? 'serial') === 'non_serial');
+                $units = $isNonSerial ? max(1, (int)($r['quantity'] ?? 1)) : 1;
                 $amt = (float)($r['amount'] ?? 0);
-                if ($amt <= 0) {
-                    continue;
+                $unitCost = $isNonSerial ? ($amt / $units) : $amt;
+                $bucket = getPeripheralBucket($r['item_name'] ?? '', $r['category'] ?? '');
+
+                if (!isset($bucketsByBatch[$batchKey][$bucket])) {
+                    $bucketsByBatch[$batchKey][$bucket] = [
+                        'units'     => 0,
+                        'total_amt' => 0.0,
+                    ];
                 }
-
-                // For bulk non-serial rows, divide batch amount by quantity for per-unit cost;
-                // for serial rows, treat amount as unit cost.
-                // Paired 0.00 combo rows remain 0.00 in DB so they are never double-counted.
-                $unitCost = (($r['stock_type'] ?? 'serial') === 'non_serial' && $qty > 0)
-                    ? ($amt / $qty)
-                    : $amt;
-
-                $keyWithPo    = $vendorId . '|' . $billNorm . '|' . $poNorm;
-                $keyWithoutPo = $vendorId . '|' . $billNorm . '|';
-
-                $lookup[$keyWithPo]    = ($lookup[$keyWithPo] ?? 0.0) + $unitCost;
-                if ($poNorm !== '') {
-                    $lookup[$keyWithoutPo] = ($lookup[$keyWithoutPo] ?? 0.0) + $unitCost;
-                }
+                $bucketsByBatch[$batchKey][$bucket]['units'] += $units;
+                $bucketsByBatch[$batchKey][$bucket]['total_amt'] += ($unitCost * $units);
             }
         }
-        return $lookup;
+        return $bucketsByBatch;
     }
 }
 
-if (!function_exists('computeCompletePcCost')) {
-    function computeCompletePcCost(array $pcRow, array $peripheralLookup): array {
+if (!function_exists('computeExactPcCost')) {
+    function computeExactPcCost(array $pcRow, array $peripheralBuckets, array $pcCountsByBatch): array {
         $towerCost = (float)($pcRow['amount'] ?? 0);
-        $vendorId  = (int)($pcRow['vendor_id'] ?? 0);
-        $poNorm    = strtoupper(trim((string)($pcRow['po_number'] ?? '')));
-        $billNorm  = strtoupper(trim((string)($pcRow['bill_no'] ?? '')));
+        $batchKey  = makeBatchKey(
+            (int)($pcRow['vendor_id'] ?? 0),
+            $pcRow['bill_no'] ?? '',
+            $pcRow['po_number'] ?? ''
+        );
 
-        $peripheralCost = 0.0;
-        if ($vendorId > 0 && $billNorm !== '') {
-            $keyWithPo    = $vendorId . '|' . $billNorm . '|' . $poNorm;
-            $keyWithoutPo = $vendorId . '|' . $billNorm . '|';
+        $pcCountInBatch = ($batchKey !== '' && !empty($pcCountsByBatch[$batchKey]))
+            ? (int)$pcCountsByBatch[$batchKey]
+            : 1;
 
-            if ($poNorm !== '' && isset($peripheralLookup[$keyWithPo])) {
-                $peripheralCost = (float)$peripheralLookup[$keyWithPo];
-            } elseif (isset($peripheralLookup[$keyWithoutPo])) {
-                $peripheralCost = (float)$peripheralLookup[$keyWithoutPo];
+        $batchBuckets = ($batchKey !== '' && !empty($peripheralBuckets[$batchKey]))
+            ? $peripheralBuckets[$batchKey]
+            : [];
+
+        $perPcPeripheralCost = 0.0;
+        $hasSurplus = false;
+
+        foreach ($batchBuckets as $bucketData) {
+            $bUnits = (int)($bucketData['units'] ?? 0);
+            $bTotal = (float)($bucketData['total_amt'] ?? 0.0);
+            if ($bUnits <= 0 || $bTotal <= 0) {
+                continue;
             }
+
+            if ($bUnits > $pcCountInBatch) {
+                $hasSurplus = true;
+            }
+
+            $avgUnitCost = $bTotal / $bUnits;
+            $countedUnits = min($bUnits, $pcCountInBatch);
+            $perPcPeripheralCost += ($avgUnitCost * $countedUnits) / $pcCountInBatch;
         }
 
-        $completeCost = round($towerCost + $peripheralCost, 2);
+        $perPcPeripheralCost = round($perPcPeripheralCost, 2);
+        $completeCost = round($towerCost + $perPcPeripheralCost, 2);
+
         return [
-            'tower_cost'      => round($towerCost, 2),
-            'peripheral_cost' => round($peripheralCost, 2),
-            'complete_cost'   => $completeCost,
+            'tower_cost'           => round($towerCost, 2),
+            'per_pc_periph_cost' => $perPcPeripheralCost,
+            'pc_count_in_batch'    => $pcCountInBatch,
+            'has_surplus'          => $hasSurplus,
+            'complete_cost'        => $completeCost,
         ];
     }
 }
@@ -381,7 +425,6 @@ while($row = $result->fetch_assoc()){
     ];
     $grouped[$catName][$itemName][$invoiceKey]['items'][] = $row;
 
-    // KPI Metrics calculation
     if ($row['stock_type'] === 'serial') {
         $totalUnitsCount += 1;
         $totalSerialCount += 1;
@@ -407,7 +450,7 @@ $categoriesCount = count($grouped);
 $groupedAssembled = [];
 $assembledPcCount = 0;
 $assembledAvailCount = 0;
-$peripheralLookup = buildPeripheralBatchLookup($conn);
+$peripheralBuckets = buildPeripheralBatchBuckets($conn);
 
 $asmSql = "
     SELECT 
@@ -433,38 +476,54 @@ $asmSql = "
     GROUP BY ap.id
     ORDER BY m.model_name ASC, im.item_name ASC, ap.bill_date DESC, ap.id DESC
 ";
+
+$allAsmRows = [];
+$pcCountsByBatch = [];
 $asmRes = $conn->query($asmSql);
 if ($asmRes) {
     while ($ar = $asmRes->fetch_assoc()) {
-        $assembledPcCount++;
-        $st = strtolower(trim($ar['status'] ?? 'assembled'));
-        $isAsmAvail = ($st !== 'dispatched' && $st !== 'disposed' && $st !== 'scrapped' && $st !== 'maintenance' && $st !== 'repair');
+        $allAsmRows[] = $ar;
 
-        $totalUnitsCount += 1;
-        $totalSerialCount += 1;
-        if ($isAsmAvail) {
-            $totalAvailableUnits += 1;
-            $assembledAvailCount += 1;
+        $batchKey = makeBatchKey(
+            (int)($ar['vendor_id'] ?? 0),
+            $ar['bill_no'] ?? '',
+            $ar['po_number'] ?? ''
+        );
+        if ($batchKey !== '') {
+            $pcCountsByBatch[$batchKey] = ($pcCountsByBatch[$batchKey] ?? 0) + 1;
         }
-
-        $ar['cost_breakdown'] = computeCompletePcCost($ar, $peripheralLookup);
-
-        $modelLabel = !empty(trim($ar['model_name'] ?? ''))
-            ? trim($ar['model_name'])
-            : (!empty(trim($ar['item_name'] ?? '')) ? trim($ar['item_name']) : 'Assembled PC');
-        $billNo     = !empty($ar['bill_no']) ? $ar['bill_no'] : 'N/A';
-        $vendorName = !empty($ar['vendor_name']) ? $ar['vendor_name'] : 'Unknown Vendor';
-        $billDate   = !empty($ar['bill_date']) ? $ar['bill_date'] : 'N/A';
-        $invKey     = md5($billNo . '_' . $vendorName . '_' . $billDate);
-
-        $groupedAssembled[$modelLabel][$invKey]['meta'] = [
-            'bill_no'     => $billNo,
-            'vendor_name' => $vendorName,
-            'bill_date'   => $billDate,
-            'po_number'   => $ar['po_number'] ?? ''
-        ];
-        $groupedAssembled[$modelLabel][$invKey]['items'][] = $ar;
     }
+}
+
+foreach ($allAsmRows as $ar) {
+    $assembledPcCount++;
+    $st = strtolower(trim($ar['status'] ?? 'assembled'));
+    $isAsmAvail = ($st !== 'dispatched' && $st !== 'disposed' && $st !== 'scrapped' && $st !== 'maintenance' && $st !== 'repair');
+
+    $totalUnitsCount += 1;
+    $totalSerialCount += 1;
+    if ($isAsmAvail) {
+        $totalAvailableUnits += 1;
+        $assembledAvailCount += 1;
+    }
+
+    $ar['cost_breakdown'] = computeExactPcCost($ar, $peripheralBuckets, $pcCountsByBatch);
+
+    $modelLabel = !empty(trim($ar['model_name'] ?? ''))
+        ? trim($ar['model_name'])
+        : (!empty(trim($ar['item_name'] ?? '')) ? trim($ar['item_name']) : 'Assembled PC');
+    $billNo     = !empty($ar['bill_no']) ? $ar['bill_no'] : 'N/A';
+    $vendorName = !empty($ar['vendor_name']) ? $ar['vendor_name'] : 'Unknown Vendor';
+    $billDate   = !empty($ar['bill_date']) ? $ar['bill_date'] : 'N/A';
+    $invKey     = md5($billNo . '_' . $vendorName . '_' . $billDate);
+
+    $groupedAssembled[$modelLabel][$invKey]['meta'] = [
+        'bill_no'     => $billNo,
+        'vendor_name' => $vendorName,
+        'bill_date'   => $billDate,
+        'po_number'   => $ar['po_number'] ?? ''
+    ];
+    $groupedAssembled[$modelLabel][$invKey]['items'][] = $ar;
 }
 
 $hasComputerCategory = false;
@@ -489,12 +548,10 @@ ob_start();
     --erp-text-muted: #64748b;
 }
 
-/* Page Spacing */
 .stock-page-wrapper {
     padding: 0.5rem 1.25rem 2rem 1.25rem;
 }
 
-/* Header UI */
 .page-header-title {
     font-size: 1.25rem;
     font-weight: 700;
@@ -514,7 +571,6 @@ ob_start();
     border: 1px solid #dbeafe;
 }
 
-/* KPI Stat Cards */
 .kpi-card {
     background: #ffffff;
     border: 1px solid var(--erp-border);
@@ -559,7 +615,6 @@ ob_start();
     opacity: 0.25;
 }
 
-/* Toolbar Controls */
 .erp-toolbar {
     background: #ffffff;
     border: 1px solid var(--erp-border);
@@ -582,7 +637,6 @@ ob_start();
     box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.1) !important;
 }
 
-/* Outer Category Accordion Cards */
 .cat-accordion-card {
     border: 1px solid var(--erp-border) !important;
     border-radius: 8px !important;
@@ -632,7 +686,6 @@ ob_start();
     border: none;
 }
 
-/* Nested Items Master Accordion */
 .item-accordion-card {
     border: 1px solid var(--erp-border) !important;
     border-radius: 6px !important;
@@ -646,7 +699,6 @@ ob_start();
     font-size: 0.9rem;
 }
 
-/* Sub-Group Invoice Block */
 .invoice-block {
     border: 1px solid var(--erp-border);
     border-radius: 6px;
@@ -662,7 +714,6 @@ ob_start();
     color: #334155;
 }
 
-/* Tables & Action Buttons */
 .erp-subtable {
     margin-bottom: 0;
     font-size: 0.84rem;
@@ -835,7 +886,6 @@ ob_start();
                 $catId = "cat_" . md5($catName);
                 $isComputerCat = (strtolower(trim($catName)) === 'computer');
                 
-                // Calculate Total Units inside Category
                 $catTotalQty = 0;
                 foreach ($itemsList as $itemName => $invoices) {
                     foreach ($invoices as $invData) {
@@ -856,7 +906,6 @@ ob_start();
                     }
                 }
             ?>
-                <!-- CATEGORY CARD -->
                 <div class="accordion-item cat-accordion-card">
                     <h2 class="accordion-header">
                         <button class="accordion-button cat-accordion-btn collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#<?= $catId ?>">
@@ -879,7 +928,6 @@ ob_start();
                     <div id="<?= $catId ?>" class="accordion-collapse collapse">
                         <div class="accordion-body p-3" style="background: var(--erp-bg-body);">
                             
-                            <!-- NESTED ITEM ACCORDION -->
                             <div id="itemAccordion_<?= $catId ?>">
                                 <?php foreach ($regularItemsList as $itemName => $invoices): 
                                     $itemId = "item_" . md5($catName . '_' . $itemName);
@@ -929,7 +977,6 @@ ob_start();
                                                     $meta = $invData['meta'];
                                                     $items = $invData['items'];
                                                 ?>
-                                                    <!-- INVOICE SUB-GROUP CARD -->
                                                     <div class="invoice-block shadow-sm invoice-card-item">
                                                         <div class="invoice-header d-flex flex-wrap justify-content-between align-items-center gap-2">
                                                             <div class="d-flex flex-wrap align-items-center gap-3">
@@ -945,7 +992,6 @@ ob_start();
                                                             </span>
                                                         </div>
 
-                                                        <!-- SUB-TABLE -->
                                                         <div class="table-responsive" style="overflow-x: visible;">
                                                             <table class="table erp-subtable align-middle">
                                                                 <thead>
@@ -1048,7 +1094,6 @@ ob_start();
                                                                             </td>
                                                                             <td class="text-end pe-3">
                                                                             <div class="d-inline-flex gap-1">
-                                                                                <!-- Edit Button -->
                                                                                 <a href="edit_stock.php?id=<?= urlencode($enc_stock_id) ?>" class="action-btn-erp" title="Edit Record">
                                                                                     <i class="bi bi-pencil-square"></i>
                                                                                 </a>
@@ -1108,7 +1153,6 @@ ob_start();
                                     $mergedAsmTotal = $legacyTotalQty + $assembledPcCount;
                                     $mergedAsmAvail = $legacyAvailQty + $assembledAvailCount;
                                 ?>
-                                    <!-- COMBINED ASSEMBLED PC ACCORDION (MODELS + LEGACY STOCK INVOICES) -->
                                     <div class="accordion-item item-accordion-card shadow-sm" id="assembledPcAccordionCard">
                                         <h2 class="accordion-header">
                                             <button class="accordion-button item-accordion-btn collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#cat_assembled_pcs">
@@ -1240,9 +1284,11 @@ ob_start();
                                                                                                 }
 
                                                                                                 $costBreakdown = $pc['cost_breakdown'] ?? [
-                                                                                                    'tower_cost'      => (float)($pc['amount'] ?? 0),
-                                                                                                    'peripheral_cost' => 0.0,
-                                                                                                    'complete_cost'   => (float)($pc['amount'] ?? 0),
+                                                                                                    'tower_cost'           => (float)($pc['amount'] ?? 0),
+                                                                                                    'per_pc_periph_cost' => 0.0,
+                                                                                                    'pc_count_in_batch'    => 1,
+                                                                                                    'has_surplus'          => false,
+                                                                                                    'complete_cost'        => (float)($pc['amount'] ?? 0),
                                                                                                 ];
                                                                                             ?>
                                                                                                 <tr id="row-asm-<?= (int)$pc['id'] ?>" class="unit-data-row asm-unit-row" data-status="<?= $rowStatus ?>">
@@ -1263,9 +1309,10 @@ ob_start();
                                                                                                     <td class="text-end fw-semibold">
                                                                                                         <div>₹<?= number_format((float)$costBreakdown['complete_cost'], 2) ?></div>
                                                                                                         <div class="pc-cost-subtext">
-                                                                                                            Cabinet: ₹<?= number_format((float)$costBreakdown['tower_cost'], 2) ?>
-                                                                                                            <?php if ((float)$costBreakdown['peripheral_cost'] > 0): ?>
-                                                                                                                + Periph. ₹<?= number_format((float)$costBreakdown['peripheral_cost'], 2) ?>
+                                                                                                            PC: ₹<?= number_format((float)$costBreakdown['tower_cost'], 2) ?>
+                                                                                                            <?php if ((float)$costBreakdown['per_pc_periph_cost'] > 0): ?>
+                                                                                                                + Periph/PC: ₹<?= number_format((float)$costBreakdown['per_pc_periph_cost'], 2) ?>
+                                                                                                                (max 1/PC<?= !empty($costBreakdown['has_surplus']) ? ', surplus excl.' : '' ?>)
                                                                                                             <?php endif; ?>
                                                                                                         </div>
                                                                                                     </td>
@@ -1481,7 +1528,6 @@ $content = ob_get_clean();
 ob_start();
 ?>
 
-<!--  Delete Confirmation Modal -->
 <div class="modal fade" id="deleteConfirmModal" tabindex="-1" aria-labelledby="deleteConfirmModalLabel" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered" style="max-width: 420px;">
         <div class="modal-content border-0 shadow-lg rounded-4 overflow-hidden">
@@ -1505,7 +1551,6 @@ ob_start();
     </div>
 </div>
 
-
 <script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
 <script>
 $(document).ready(function() {
@@ -1518,7 +1563,6 @@ $(document).ready(function() {
 
         $('#clearSearchBtn').toggleClass('d-none', query === '');
 
-        // Step 1: Filter individual rows
         $('.unit-data-row').each(function() {
             const $row = $(this);
             const rowStatus = $row.attr('data-status');
@@ -1539,7 +1583,6 @@ $(document).ready(function() {
             }
         });
 
-        // Step 2: Filter Invoice Blocks based on visible rows
         $('.invoice-card-item').each(function() {
             const visibleRows = $(this).find('.unit-data-row:not(.d-none)').length;
             if (visibleRows > 0) {
@@ -1549,7 +1592,6 @@ $(document).ready(function() {
             }
         });
 
-        // Step 3: Filter Item / Model Accordion Cards & Control Collapse States
         $('.item-accordion-card').each(function() {
             const $itemCard = $(this);
             const visibleInvoices = $itemCard.find('.invoice-card-item:not(.d-none)').length;
@@ -1572,7 +1614,6 @@ $(document).ready(function() {
             }
         });
 
-        // Step 4: Filter Category Accordion Cards & Control Collapse States
         $('.cat-accordion-card').each(function() {
             const $catCard = $(this);
             const visibleItems = $catCard.find('.item-accordion-card:not(.d-none)').length;
@@ -1596,7 +1637,6 @@ $(document).ready(function() {
         });
     }
 
-    // Expand / Collapse All Toggle Button
     $('#toggleExpandAll').on('click', function() {
         isAllExpanded = !isAllExpanded;
         
@@ -1613,7 +1653,6 @@ $(document).ready(function() {
         }
     });
 
-    // Event Listeners
     $('#statusFilter').on('change', applyFilters);
     $('#searchInput').on('input', applyFilters);
 
@@ -1631,65 +1670,57 @@ $(document).ready(function() {
         applyFilters();
     });
 
-    // Deep-Link Highlight Handler
     const highlightId = <?= json_encode($highlight_id) ?>;
     const assembledId = <?= json_encode($assembled_id) ?>;
 
     let $targetRow = $();
 
-    // Select the correct row
     if (assembledId > 0) {
-        // Assembled PC
         $targetRow = $('#row-asm-' + assembledId);
     } else if (highlightId > 0) {
-        // Regular Stock
         $targetRow = $('#row-' + highlightId);
     }
 
     if ($targetRow.length) {
         setTimeout(() => {
+            const parentCollapses = $targetRow.parents('.accordion-collapse').get();
 
-        // Expand all parent accordions
-        const parentCollapses = $targetRow.parents('.accordion-collapse').get();
+            parentCollapses.reverse().forEach(function(element) {
+                const collapse = bootstrap.Collapse.getOrCreateInstance(
+                    element,
+                    { toggle: false }
+                );
 
-        parentCollapses.reverse().forEach(function(element) {
-            const collapse = bootstrap.Collapse.getOrCreateInstance(
-                element,
-                { toggle: false }
-            );
+                collapse.show();
 
-            collapse.show();
-
-            $(element)
-                .siblings('.accordion-header')
-                .find('.accordion-button')
-                .removeClass('collapsed');
-        });
-
-        // Highlight target row
-        $targetRow.css({
-            'background-color': '#fff3cd',
-            'outline': '2px solid #ffc107',
-            'outline-offset': '-2px'
-        });
-
-        setTimeout(() => {
-            $targetRow[0].scrollIntoView({
-                behavior: 'smooth',
-                block: 'center'
+                $(element)
+                    .siblings('.accordion-header')
+                    .find('.accordion-button')
+                    .removeClass('collapsed');
             });
-        }, 500);
 
-        setTimeout(() => {
             $targetRow.css({
-                'transition': 'all 2s ease',
-                'background-color': '',
-                'outline': 'none'
+                'background-color': '#fff3cd',
+                'outline': '2px solid #ffc107',
+                'outline-offset': '-2px'
             });
-        }, 40000);
 
-    }, 300);
-}
+            setTimeout(() => {
+                $targetRow[0].scrollIntoView({
+                    behavior: 'smooth',
+                    block: 'center'
+                });
+            }, 500);
+
+            setTimeout(() => {
+                $targetRow.css({
+                    'transition': 'all 2s ease',
+                    'background-color': '',
+                    'outline': 'none'
+                });
+            }, 40000);
+        }, 300);
+    }
 });
 
 $(document).on('click', '.delete-stock-trigger', function(e) {
@@ -1700,7 +1731,6 @@ $(document).on('click', '.delete-stock-trigger', function(e) {
     const identifier = $(this).attr('data-identifier');
 
     if (stockType === 'non_serial') {
-        // Bulk batch warning explaining quantity wipeout and suggesting Edit for typos
         $('#deleteModalBodyText').html(`
             <div class="alert alert-warning border-0 bg-warning-subtle text-warning-emphasis p-2.5 mb-2 rounded-2" style="font-size: 0.84rem;">
                 <i class="bi bi-exclamation-triangle-fill me-1"></i> <strong>Bulk Batch Warning:</strong> This record contains <strong>${quantity} units</strong>. Deleting will remove the entire batch of ${quantity} items.
@@ -1710,13 +1740,11 @@ $(document).on('click', '.delete-stock-trigger', function(e) {
             </p>
         `);
     } else {
-        // Standard message for serialized single items
         $('#deleteModalBodyText').html(`
             Are you sure you want to delete serialized entry <strong>${identifier}</strong>? This action cannot be undone.
         `);
     }
     
-    // Set the action URL and show modal
     $('#confirmDeleteBtn').attr('href', deleteUrl);
     const deleteModal = new bootstrap.Modal(document.getElementById('deleteConfirmModal'));
     deleteModal.show();

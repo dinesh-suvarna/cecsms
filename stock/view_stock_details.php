@@ -366,12 +366,169 @@ if (!function_exists('computeExactPcCost')) {
     }
 }
 
+if (!function_exists('renderInvoiceBlocks')) {
+    function renderInvoiceBlocks(array $invoices, array $comboRefs): void {
+        foreach ($invoices as $invKey => $invData):
+            $meta = $invData['meta'];
+            $items = $invData['items'];
+        ?>
+            <div class="invoice-block shadow-sm invoice-card-item">
+                <div class="invoice-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+                    <div class="d-flex flex-wrap align-items-center gap-3">
+                        <span><i class="bi bi-file-earmark-text text-secondary me-1"></i><strong>Bill:</strong> <?= htmlspecialchars($meta['bill_no']) ?></span>
+                        <span><i class="bi bi-calendar3 text-secondary me-1"></i><strong>Date:</strong> <?= htmlspecialchars($meta['bill_date']) ?></span>
+                        <span><i class="bi bi-building text-secondary me-1"></i><strong>Vendor:</strong> <?= htmlspecialchars($meta['vendor_name']) ?></span>
+                        <?php if (!empty($meta['po_number'])): ?>
+                            <span><i class="bi bi-receipt text-secondary me-1"></i><strong>PO:</strong> <?= htmlspecialchars($meta['po_number']) ?></span>
+                        <?php endif; ?>
+                    </div>
+                    <span class="badge bg-white text-dark border" style="font-size: 0.75rem;">
+                        <?= count($items) ?> Batch Record(s)
+                    </span>
+                </div>
+
+                <div class="table-responsive" style="overflow-x: auto;">
+                    <table class="table erp-subtable align-middle">
+                        <thead>
+                            <tr>
+                                <th style="width: 50px;">#</th>
+                                <th>Serial Number</th>
+                                <th class="text-center">Proc. Year</th>
+                                <th class="text-center">Total Qty</th>
+                                <th class="text-center">Dispatched</th>
+                                <th class="text-center">Remaining</th>
+                                <th class="text-end">Unit Cost</th>
+                                <th class="text-center">Status</th>
+                                <th class="text-end pe-3">Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <?php
+                            $subSl = 1;
+                            foreach ($items as $row):
+                                $stockId = (int)$row['id'];
+
+                                $enc_stock_id = encrypt_id($stockId);
+                                $enc_dispatch_id = !empty($row['last_dispatch_id']) ? encrypt_id($row['last_dispatch_id']) : '';
+
+                                $calcRemaining = (int)$row['total_quantity'] - (int)$row['dispatched_qty'];
+
+                                if ($row['stock_type'] === 'serial') {
+                                    if ($row['status'] === 'dispatched') {
+                                        $remainingQty = 0;
+                                        $dynamicStatus = "dispatched";
+                                    } elseif ($row['status'] === 'disposed') {
+                                        $remainingQty = 0;
+                                        $dynamicStatus = "disposed";
+                                    } elseif ($row['status'] === 'maintenance') {
+                                        $remainingQty = 0;
+                                        $dynamicStatus = "maintenance";
+                                    } else {
+                                        $remainingQty = 1;
+                                        $dynamicStatus = "available";
+                                    }
+                                } else {
+                                    if ($row['status'] === 'disposed') {
+                                        $remainingQty = 0;
+                                        $dynamicStatus = "disposed";
+                                    } else {
+                                        $remainingQty = max(0, $calcRemaining);
+                                        $dispatchedQty = (int)$row['dispatched_qty'];
+
+                                        if ($remainingQty == 0) {
+                                            $dynamicStatus = "dispatched";
+                                        } elseif ($dispatchedQty > 0) {
+                                            $dynamicStatus = "partial";
+                                        } else {
+                                            $dynamicStatus = "available";
+                                        }
+                                    }
+                                }
+
+                                $costInfo = resolveRowCostDisplay($row, $comboRefs);
+                            ?>
+                                <tr id="row-<?= $stockId ?>" class="unit-data-row" data-status="<?= $dynamicStatus ?>">
+                                    <td class="text-muted"><?= $subSl++ ?></td>
+                                    <td class="fw-semibold text-dark">
+                                        <?php if ($row['stock_type'] === 'serial'): ?>
+                                            <span class="text-uppercase font-monospace" style="font-size: 0.9rem;"><?= htmlspecialchars($row['serial_number']) ?></span>
+                                        <?php else: ?>
+                                            <span class="text-muted fst-italic" style="font-size: 0.85rem;">Non-Serialized (Bulk)</span>
+                                        <?php endif; ?>
+                                    </td>
+                                    <td class="text-center">
+                                        <span class="text-dark fw-normal" style="font-size: 0.78rem;">
+                                            <?= !empty($row['procurement_year']) ? htmlspecialchars($row['procurement_year']) : 'N/A' ?>
+                                        </span>
+                                    </td>
+                                    <td class="text-center fw-semibold"><?= inr($row['total_quantity']) ?></td>
+                                    <td class="text-center text-danger fw-semibold"><?= inr($row['dispatched_qty']) ?></td>
+                                    <td class="text-center text-success fw-semibold"><?= inr($remainingQty) ?></td>
+                                    <td class="text-end fw-semibold">
+                                        <div>₹<?= number_format((float)$costInfo['display_amount'], 2) ?></div>
+                                        <?php if (!empty($costInfo['is_shared']) && !empty($costInfo['shared_with'])): ?>
+                                            <div class="pc-cost-subtext">Shared w/ <?= htmlspecialchars($costInfo['shared_with']) ?></div>
+                                        <?php endif; ?>
+                                    </td>
+                                    <td class="text-center">
+                                        <?php if ($dynamicStatus === 'dispatched'): ?>
+                                            <a href="dispatch_report.php?stock_id=<?= urlencode($enc_stock_id) ?>&dispatch_id=<?= urlencode($enc_dispatch_id) ?>" class="badge badge-erp bg-danger text-decoration-none">
+                                                <i class="bi bi-truck me-1"></i> Dispatched
+                                            </a>
+                                        <?php elseif ($dynamicStatus === 'partial'): ?>
+                                            <a href="dispatch_report.php?stock_id=<?= urlencode($enc_stock_id) ?>" class="badge badge-erp bg-warning text-dark text-decoration-none">
+                                                Partially Dispatched (<?= $row['dispatched_qty'] ?>)
+                                            </a>
+                                        <?php elseif ($dynamicStatus === 'disposed'): ?>
+                                            <span class="badge badge-erp bg-dark"><i class="bi bi-trash3 me-1"></i> Scrapped</span>
+                                        <?php elseif ($dynamicStatus === 'maintenance'): ?>
+                                            <span class="badge badge-erp bg-warning text-dark"><i class="bi bi-tools me-1"></i> Repair</span>
+                                        <?php else: ?>
+                                            <span class="badge badge-erp bg-success"><i class="bi bi-check-circle me-1"></i> Available</span>
+                                        <?php endif; ?>
+                                    </td>
+                                    <td class="text-end pe-3">
+                                        <div class="d-inline-flex gap-1">
+                                            <a href="edit_stock.php?id=<?= urlencode($enc_stock_id) ?>" class="action-btn-erp" title="Edit Record">
+                                                <i class="bi bi-pencil-square"></i>
+                                            </a>
+
+                                            <?php if ($dynamicStatus === 'available' && (int)$row['dispatched_qty'] === 0): ?>
+                                                <a href="delete_stock.php?id=<?= urlencode($enc_stock_id) ?>" 
+                                                class="action-btn-erp text-danger delete-stock-trigger" 
+                                                data-delete-url="delete_stock.php?id=<?= urlencode($enc_stock_id) ?>"
+                                                data-stock-type="<?= $row['stock_type'] ?>"
+                                                data-quantity="<?= $row['total_quantity'] ?>"
+                                                data-identifier="<?= htmlspecialchars($row['serial_number'] ?? 'Bulk Batch (Bill: ' . $meta['bill_no'] . ')') ?>"
+                                                title="Delete Record">
+                                                    <i class="bi bi-trash"></i>
+                                                </a>
+                                            <?php endif; ?>
+
+                                            <?php if ($dynamicStatus === 'dispatched'): ?>
+                                                <a href="#" class="action-btn-erp text-success" title="Move to E-Waste">
+                                                    <i class="bi bi-recycle"></i>
+                                                </a>
+                                            <?php endif; ?>
+                                        </div>
+                                    </td>
+                                </tr>
+                            <?php endforeach; ?>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        <?php endforeach;
+    }
+}
+
 /* ================== FETCH DATA WITH DISPATCH MATH ================== */
 $query = "
 SELECT 
     sd.id,
     sd.quantity AS total_quantity,
     im.item_name,
+    IFNULL(NULLIF(TRIM(m.model_name), ''), '') AS model_name,
     IFNULL(NULLIF(im.category, ''), 'Uncategorized') AS category_name,
     sd.serial_number,
     sd.bill_no,
@@ -395,14 +552,15 @@ SELECT
     ) AS last_dispatch_id
 FROM stock_details sd
 LEFT JOIN items_master im ON sd.stock_item_id = im.id
+LEFT JOIN item_models m ON sd.model_id = m.id
 LEFT JOIN vendors v ON sd.vendor_id = v.id
-ORDER BY category_name ASC, im.item_name ASC, sd.bill_date DESC, sd.id DESC
+ORDER BY category_name ASC, im.item_name ASC, model_name ASC, sd.bill_date DESC, sd.id DESC
 ";
 
 $result = $conn->query($query);
 $comboRefs = buildComboReferenceLookup($conn);
 
-/* ================== 3-TIER GROUPING & KPI COUNTS ================== */
+/* ================== 4-TIER GROUPING & KPI COUNTS (CATEGORY -> ITEM -> MODEL -> INVOICE) ================== */
 $grouped = [];
 $totalUnitsCount = 0;
 $totalSerialCount = 0;
@@ -412,18 +570,19 @@ $totalAvailableUnits = 0;
 while($row = $result->fetch_assoc()){
     $catName    = !empty($row['category_name']) ? $row['category_name'] : 'Uncategorized';
     $itemName   = $row['item_name'] ?? 'Uncategorized Item';
+    $modelName  = !empty(trim($row['model_name'] ?? '')) ? trim($row['model_name']) : '__NO_MODEL__';
     $billNo     = !empty($row['bill_no']) ? $row['bill_no'] : 'N/A';
     $vendorName = !empty($row['vendor_name']) ? $row['vendor_name'] : 'Unknown Vendor';
     
     $invoiceKey = md5($billNo . '_' . $vendorName . '_' . $row['bill_date']);
     
-    $grouped[$catName][$itemName][$invoiceKey]['meta'] = [
+    $grouped[$catName][$itemName][$modelName][$invoiceKey]['meta'] = [
         'bill_no'     => $billNo,
         'vendor_name' => $vendorName,
         'bill_date'   => $row['bill_date'],
         'po_number'   => $row['po_number']
     ];
-    $grouped[$catName][$itemName][$invoiceKey]['items'][] = $row;
+    $grouped[$catName][$itemName][$modelName][$invoiceKey]['items'][] = $row;
 
     if ($row['stock_type'] === 'serial') {
         $totalUnitsCount += 1;
@@ -691,6 +850,7 @@ ob_start();
     border-radius: 6px !important;
     margin-bottom: 0.6rem;
     background: #ffffff;
+    min-width: 0;
 }
 
 .item-accordion-btn {
@@ -700,6 +860,10 @@ ob_start();
 }
 
 .invoice-block {
+    border: 1px solid var(--erp-border);
+    border-radius: 6px;
+    background: #ffffff;
+    margin-bottom: 0.85rem;
     min-width: 0;
     max-width: 100%;
 }
@@ -740,12 +904,7 @@ ob_start();
 
 .erp-subtable td {
     padding: 0.45rem 0.5rem;
-}
-
-.pc-cost-subtext {
-    white-space: normal;
-    max-width: 190px;
-    margin-left: auto;
+    vertical-align: middle;
 }
 
 .erp-subtable th:nth-child(1), .erp-subtable td:nth-child(1) { width: 35px; text-align: center; }
@@ -786,6 +945,9 @@ ob_start();
     font-size: 0.72rem;
     color: var(--erp-text-muted);
     line-height: 1.25;
+    white-space: normal;
+    max-width: 190px;
+    margin-left: auto;
 }
 </style>
 
@@ -798,7 +960,7 @@ ob_start();
             </div>
             <div>
                 <h4 class="page-header-title m-0"><?= $page_title ?></h4>
-                <p class="text-muted m-0" style="font-size: 0.85rem;">Detailed registry grouped by category, item catalog, and procurement invoice.</p>
+                <p class="text-muted m-0" style="font-size: 0.85rem;">Detailed registry grouped by category, item catalog, model, and procurement invoice.</p>
             </div>
         </div>
         <div>
@@ -897,22 +1059,24 @@ ob_start();
                 $isComputerCat = (strtolower(trim($catName)) === 'computer');
                 
                 $catTotalQty = 0;
-                foreach ($itemsList as $itemName => $invoices) {
-                    foreach ($invoices as $invData) {
-                        foreach ($invData['items'] as $s) {
-                            $catTotalQty += ($s['stock_type'] === 'serial') ? 1 : (int)$s['total_quantity'];
+                foreach ($itemsList as $itemName => $modelsList) {
+                    foreach ($modelsList as $modelName => $invoices) {
+                        foreach ($invoices as $invData) {
+                            foreach ($invData['items'] as $s) {
+                                $catTotalQty += ($s['stock_type'] === 'serial') ? 1 : (int)$s['total_quantity'];
+                            }
                         }
                     }
                 }
                 $catDisplayQty = $catTotalQty + ($isComputerCat ? $assembledPcCount : 0);
 
                 $regularItemsList = [];
-                $legacyAssembledInvoices = [];
-                foreach ($itemsList as $itemName => $invoices) {
+                $legacyAssembledModels = [];
+                foreach ($itemsList as $itemName => $modelsList) {
                     if ($isComputerCat && strtoupper(trim($itemName)) === 'ASSEMBLED PC') {
-                        $legacyAssembledInvoices = $invoices;
+                        $legacyAssembledModels = $modelsList;
                     } else {
-                        $regularItemsList[$itemName] = $invoices;
+                        $regularItemsList[$itemName] = $modelsList;
                     }
                 }
             ?>
@@ -939,26 +1103,32 @@ ob_start();
                         <div class="accordion-body p-3" style="background: var(--erp-bg-body);">
                             
                             <div id="itemAccordion_<?= $catId ?>">
-                                <?php foreach ($regularItemsList as $itemName => $invoices): 
+                                <?php foreach ($regularItemsList as $itemName => $modelsList): 
                                     $itemId = "item_" . md5($catName . '_' . $itemName);
                                     
                                     $itemTotalQty = 0;
                                     $itemTotalRemaining = 0;
-                                    foreach ($invoices as $invKey => $invData) {
-                                        foreach ($invData['items'] as $s) {
-                                            if ($s['stock_type'] === 'serial') {
-                                                $itemTotalQty += 1;
-                                                if ($s['status'] !== 'dispatched' && $s['status'] !== 'disposed') {
-                                                    $itemTotalRemaining += 1;
+                                    foreach ($modelsList as $modelName => $invoices) {
+                                        foreach ($invoices as $invKey => $invData) {
+                                            foreach ($invData['items'] as $s) {
+                                                if ($s['stock_type'] === 'serial') {
+                                                    $itemTotalQty += 1;
+                                                    if ($s['status'] !== 'dispatched' && $s['status'] !== 'disposed' && $s['status'] !== 'maintenance') {
+                                                        $itemTotalRemaining += 1;
+                                                    }
+                                                } else {
+                                                    $t = (int)$s['total_quantity'];
+                                                    $itemTotalQty += $t;
+                                                    if ($s['status'] !== 'disposed') {
+                                                        $rem = $t - (int)$s['dispatched_qty'];
+                                                        $itemTotalRemaining += max(0, $rem);
+                                                    }
                                                 }
-                                            } else {
-                                                $t = (int)$s['total_quantity'];
-                                                $itemTotalQty += $t;
-                                                $rem = $t - (int)$s['dispatched_qty'];
-                                                $itemTotalRemaining += max(0, $rem);
                                             }
                                         }
                                     }
+
+                                    $hasNamedModels = !(count($modelsList) === 1 && isset($modelsList['__NO_MODEL__']));
                                 ?>
                                     <div class="accordion-item item-accordion-card shadow-sm">
                                         <h2 class="accordion-header">
@@ -982,179 +1152,84 @@ ob_start();
 
                                         <div id="<?= $itemId ?>" class="accordion-collapse collapse">
                                             <div class="accordion-body p-3 bg-white">
-                                                
-                                                <?php foreach ($invoices as $invKey => $invData): 
-                                                    $meta = $invData['meta'];
-                                                    $items = $invData['items'];
-                                                ?>
-                                                    <div class="invoice-block shadow-sm invoice-card-item">
-                                                        <div class="invoice-header d-flex flex-wrap justify-content-between align-items-center gap-2">
-                                                            <div class="d-flex flex-wrap align-items-center gap-3">
-                                                                <span><i class="bi bi-file-earmark-text text-secondary me-1"></i><strong>Bill:</strong> <?= htmlspecialchars($meta['bill_no']) ?></span>
-                                                                <span><i class="bi bi-calendar3 text-secondary me-1"></i><strong>Date:</strong> <?= htmlspecialchars($meta['bill_date']) ?></span>
-                                                                <span><i class="bi bi-building text-secondary me-1"></i><strong>Vendor:</strong> <?= htmlspecialchars($meta['vendor_name']) ?></span>
-                                                                <?php if (!empty($meta['po_number'])): ?>
-                                                                    <span><i class="bi bi-receipt text-secondary me-1"></i><strong>PO:</strong> <?= htmlspecialchars($meta['po_number']) ?></span>
-                                                                <?php endif; ?>
-                                                            </div>
-                                                            <span class="badge bg-white text-dark border" style="font-size: 0.75rem;">
-                                                                <?= count($items) ?> Batch Record(s)
-                                                            </span>
-                                                        </div>
+                                                <?php if ($hasNamedModels): ?>
+                                                    <div id="modelAccordion_<?= $itemId ?>">
+                                                        <?php foreach ($modelsList as $modelName => $invoices):
+                                                            $modelAccId = "stock_model_" . md5($catName . '_' . $itemName . '_' . $modelName);
+                                                            $displayModel = ($modelName === '__NO_MODEL__') ? 'Standard / Unspecified Model' : strtoupper($modelName);
 
-                                                        <div class="table-responsive" style="overflow-x: visible;">
-                                                            <table class="table erp-subtable align-middle">
-                                                                <thead>
-                                                                    <tr>
-                                                                        <th style="width: 50px;">#</th>
-                                                                        <th>Serial Number</th>
-                                                                        <th class="text-center">Proc. Year</th>
-                                                                        <th class="text-center">Total Qty</th>
-                                                                        <th class="text-center">Dispatched</th>
-                                                                        <th class="text-center">Remaining</th>
-                                                                        <th class="text-end">Unit Cost</th>
-                                                                        <th class="text-center">Status</th>
-                                                                        <th class="text-end pe-3">Actions</th>
-                                                                    </tr>
-                                                                </thead>
-                                                                <tbody>
-                                                                    <?php 
-                                                                        $subSl = 1;
-                                                                        foreach ($items as $row): 
-                                                                            $stockId = (int)$row['id'];
-                                                                            
-                                                                            $enc_stock_id = encrypt_id($stockId);
-                                                                            $enc_dispatch_id = !empty($row['last_dispatch_id']) ? encrypt_id($row['last_dispatch_id']) : '';
-
-                                                                            $calcRemaining = (int)$row['total_quantity'] - (int)$row['dispatched_qty'];
-                                                                        
-                                                                        if ($row['stock_type'] === 'serial') {
-                                                                            if ($row['status'] === 'dispatched') {
-                                                                                $remainingQty = 0;
-                                                                                $dynamicStatus = "dispatched";
-                                                                            } elseif ($row['status'] === 'disposed') {
-                                                                                $remainingQty = 0;
-                                                                                $dynamicStatus = "disposed";
-                                                                            } elseif ($row['status'] === 'maintenance') {
-                                                                                $remainingQty = 0;
-                                                                                $dynamicStatus = "maintenance";
-                                                                            } else {
-                                                                                $remainingQty = 1;
-                                                                                $dynamicStatus = "available";
-                                                                            }
-                                                                        } else {
-                                                                            if ($row['status'] === 'disposed') {
-                                                                                $remainingQty = 0;
-                                                                                $dynamicStatus = "disposed";
-                                                                            } else {
-                                                                                $remainingQty = max(0, $calcRemaining);
-                                                                                $dispatchedQty = (int)$row['dispatched_qty'];
-
-                                                                                if ($remainingQty == 0) {
-                                                                                    $dynamicStatus = "dispatched";
-                                                                                } elseif ($dispatchedQty > 0) {
-                                                                                    $dynamicStatus = "partial";
-                                                                                } else {
-                                                                                    $dynamicStatus = "available";
-                                                                                }
-                                                                            }
+                                                            $modelTotalQty = 0;
+                                                            $modelRemQty   = 0;
+                                                            foreach ($invoices as $invData) {
+                                                                foreach ($invData['items'] as $s) {
+                                                                    if ($s['stock_type'] === 'serial') {
+                                                                        $modelTotalQty += 1;
+                                                                        if ($s['status'] !== 'dispatched' && $s['status'] !== 'disposed' && $s['status'] !== 'maintenance') {
+                                                                            $modelRemQty += 1;
                                                                         }
-
-                                                                        $costInfo = resolveRowCostDisplay($row, $comboRefs);
-                                                                    ?>
-                                                                        <tr id="row-<?= $stockId ?>" class="unit-data-row" data-status="<?= $dynamicStatus ?>">
-                                                                            <td class="text-muted"><?= $subSl++ ?></td>
-                                                                            <td class="fw-semibold text-dark">
-                                                                                <?php if ($row['stock_type'] === 'serial'): ?>
-                                                                                    <span class="text-uppercase font-monospace" style="font-size: 0.9rem;"><?= htmlspecialchars($row['serial_number']) ?></span>
-                                                                                <?php else: ?>
-                                                                                    <span class="text-muted fst-italic" style="font-size: 0.85rem;">Non-Serialized (Bulk)</span>
-                                                                                <?php endif; ?>
-                                                                            </td>
-                                                                            <td class="text-center">
-                                                                                <span class="text-dark fw-normal" style="font-size: 0.78rem;">
-                                                                                    <?= !empty($row['procurement_year']) ? htmlspecialchars($row['procurement_year']) : 'N/A' ?>
-                                                                                </span>
-                                                                            </td>
-                                                                            <td class="text-center fw-semibold"><?= inr($row['total_quantity']) ?></td>
-                                                                            <td class="text-center text-danger fw-semibold"><?= inr($row['dispatched_qty']) ?></td>
-                                                                            <td class="text-center text-success fw-semibold"><?= inr($remainingQty) ?></td>
-                                                                            <td class="text-end fw-semibold">
-                                                                                <div>₹<?= number_format((float)$costInfo['display_amount'], 2) ?></div>
-                                                                                <?php if (!empty($costInfo['is_shared']) && !empty($costInfo['shared_with'])): ?>
-                                                                                    <div class="pc-cost-subtext">Shared w/ <?= htmlspecialchars($costInfo['shared_with']) ?></div>
-                                                                                <?php endif; ?>
-                                                                            </td>
-                                                                            <td class="text-center">
-                                                                                <?php if ($dynamicStatus === 'dispatched'): ?>
-                                                                                    <a href="dispatch_report.php?stock_id=<?= urlencode($enc_stock_id) ?>&dispatch_id=<?= urlencode($enc_dispatch_id) ?>" class="badge badge-erp bg-danger text-decoration-none">
-                                                                                        <i class="bi bi-truck me-1"></i> Dispatched
-                                                                                    </a>
-                                                                                <?php elseif ($dynamicStatus === 'partial'): ?>
-                                                                                    <a href="dispatch_report.php?stock_id=<?= urlencode($enc_stock_id) ?>" class="badge badge-erp bg-warning text-dark text-decoration-none">
-                                                                                        Partially Dispatched (<?= $row['dispatched_qty'] ?>)
-                                                                                    </a>
-                                                                                <?php elseif ($dynamicStatus === 'disposed'): ?>
-                                                                                    <span class="badge badge-erp bg-dark"><i class="bi bi-trash3 me-1"></i> Scrapped</span>
-                                                                                <?php elseif ($dynamicStatus === 'maintenance'): ?>
-                                                                                    <span class="badge badge-erp bg-warning text-dark"><i class="bi bi-tools me-1"></i> Repair</span>
-                                                                                <?php else: ?>
-                                                                                    <span class="badge badge-erp bg-success"><i class="bi bi-check-circle me-1"></i> Available</span>
-                                                                                <?php endif; ?>
-                                                                            </td>
-                                                                            <td class="text-end pe-3">
-                                                                            <div class="d-inline-flex gap-1">
-                                                                                <a href="edit_stock.php?id=<?= urlencode($enc_stock_id) ?>" class="action-btn-erp" title="Edit Record">
-                                                                                    <i class="bi bi-pencil-square"></i>
-                                                                                </a>
-
-                                                                                <?php if ($dynamicStatus === 'available' && (int)$row['dispatched_qty'] === 0): ?>
-                                                                                    <a href="delete_stock.php?id=<?= urlencode($enc_stock_id) ?>" 
-                                                                                    class="action-btn-erp text-danger delete-stock-trigger" 
-                                                                                    data-delete-url="delete_stock.php?id=<?= urlencode($enc_stock_id) ?>"
-                                                                                    data-stock-type="<?= $row['stock_type'] ?>"
-                                                                                    data-quantity="<?= $row['total_quantity'] ?>"
-                                                                                    data-identifier="<?= htmlspecialchars($row['serial_number'] ?? 'Bulk Batch (Bill: ' . $meta['bill_no'] . ')') ?>"
-                                                                                    title="Delete Record">
-                                                                                        <i class="bi bi-trash"></i>
-                                                                                    </a>
-                                                                                <?php endif; ?>
-
-                                                                                <?php if ($dynamicStatus === 'dispatched'): ?>
-                                                                                    <a href="#" class="action-btn-erp text-success" title="Move to E-Waste">
-                                                                                        <i class="bi bi-recycle"></i>
-                                                                                    </a>
-                                                                                <?php endif; ?>
+                                                                    } else {
+                                                                        $t = (int)$s['total_quantity'];
+                                                                        $modelTotalQty += $t;
+                                                                        if ($s['status'] !== 'disposed') {
+                                                                            $modelRemQty += max(0, $t - (int)$s['dispatched_qty']);
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        ?>
+                                                            <div class="accordion-item item-accordion-card stock-model-card shadow-sm">
+                                                                <h2 class="accordion-header">
+                                                                    <button class="accordion-button item-accordion-btn collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#<?= $modelAccId ?>">
+                                                                        <div class="d-flex justify-content-between align-items-center w-100 me-2">
+                                                                            <div class="d-flex align-items-center gap-2">
+                                                                                <i class="bi bi-tag text-secondary fs-6"></i>
+                                                                                <span class="fw-bold text-dark" style="font-size: 0.9rem;"><?= htmlspecialchars($displayModel) ?></span>
                                                                             </div>
-                                                                        </td>
-                                                                        </tr>
-                                                                    <?php endforeach; ?>
-                                                                </tbody>
-                                                            </table>
-                                                        </div>
-                                                    </div>
-                                                <?php endforeach; ?>
+                                                                            <div class="d-flex align-items-center gap-2">
+                                                                                <span class="badge bg-light text-dark border rounded-pill px-2.5 py-1" style="font-size: 0.78rem;">
+                                                                                    <?= $modelTotalQty ?> Total
+                                                                                </span>
+                                                                                <span class="badge <?= $modelRemQty > 0 ? 'bg-success-subtle text-success border border-success-subtle' : 'bg-secondary-subtle text-secondary' ?> rounded-pill px-2.5 py-1" style="font-size: 0.78rem;">
+                                                                                    <?= $modelRemQty ?> Available
+                                                                                </span>
+                                                                            </div>
+                                                                        </div>
+                                                                    </button>
+                                                                </h2>
 
+                                                                <div id="<?= $modelAccId ?>" class="accordion-collapse collapse">
+                                                                    <div class="accordion-body p-3 bg-white">
+                                                                        <?php renderInvoiceBlocks($invoices, $comboRefs); ?>
+                                                                    </div>
+                                                                </div>
+                                                            </div>
+                                                        <?php endforeach; ?>
+                                                    </div>
+                                                <?php else: ?>
+                                                    <?php renderInvoiceBlocks($modelsList['__NO_MODEL__'], $comboRefs); ?>
+                                                <?php endif; ?>
                                             </div>
                                         </div>
                                     </div>
                                 <?php endforeach; ?>
 
-                                <?php if ($isComputerCat && (!empty($groupedAssembled) || !empty($legacyAssembledInvoices))):
+                                <?php if ($isComputerCat && (!empty($groupedAssembled) || !empty($legacyAssembledModels))):
                                     $legacyTotalQty = 0;
                                     $legacyAvailQty = 0;
-                                    foreach ($legacyAssembledInvoices as $invData) {
-                                        foreach ($invData['items'] as $s) {
-                                            if ($s['stock_type'] === 'serial') {
-                                                $legacyTotalQty += 1;
-                                                if ($s['status'] !== 'dispatched' && $s['status'] !== 'disposed' && $s['status'] !== 'maintenance') {
-                                                    $legacyAvailQty += 1;
-                                                }
-                                            } else {
-                                                $t = (int)$s['total_quantity'];
-                                                $legacyTotalQty += $t;
-                                                if ($s['status'] !== 'disposed') {
-                                                    $legacyAvailQty += max(0, $t - (int)$s['dispatched_qty']);
+                                    foreach ($legacyAssembledModels as $invoices) {
+                                        foreach ($invoices as $invData) {
+                                            foreach ($invData['items'] as $s) {
+                                                if ($s['stock_type'] === 'serial') {
+                                                    $legacyTotalQty += 1;
+                                                    if ($s['status'] !== 'dispatched' && $s['status'] !== 'disposed' && $s['status'] !== 'maintenance') {
+                                                        $legacyAvailQty += 1;
+                                                    }
+                                                } else {
+                                                    $t = (int)$s['total_quantity'];
+                                                    $legacyTotalQty += $t;
+                                                    if ($s['status'] !== 'disposed') {
+                                                        $legacyAvailQty += max(0, $t - (int)$s['dispatched_qty']);
+                                                    }
                                                 }
                                             }
                                         }
@@ -1243,7 +1318,7 @@ ob_start();
                                                                                     </span>
                                                                                 </div>
 
-                                                                                <div class="table-responsive" style="overflow-x: visible;">
+                                                                                <div class="table-responsive" style="overflow-x: auto;">
                                                                                     <table class="table erp-subtable align-middle">
                                                                                         <thead>
                                                                                             <tr>
@@ -1322,7 +1397,6 @@ ob_start();
                                                                                                             PC: ₹<?= number_format((float)$costBreakdown['tower_cost'], 2) ?>
                                                                                                             <?php if ((float)$costBreakdown['per_pc_periph_cost'] > 0): ?>
                                                                                                                 + Periph: ₹<?= number_format((float)$costBreakdown['per_pc_periph_cost'], 2) ?>
-                                                                                                                <!-- (max 1/PC<?= !empty($costBreakdown['has_surplus']) ? ', surplus excl.' : '' ?>) -->
                                                                                                             <?php endif; ?>
                                                                                                         </div>
                                                                                                     </td>
@@ -1361,157 +1435,9 @@ ob_start();
                                                     </div>
                                                 <?php endif; ?>
 
-                                                <?php if (!empty($legacyAssembledInvoices)): ?>
-                                                    <?php foreach ($legacyAssembledInvoices as $invKey => $invData): 
-                                                        $meta = $invData['meta'];
-                                                        $items = $invData['items'];
-                                                    ?>
-                                                        <div class="invoice-block shadow-sm invoice-card-item">
-                                                            <div class="invoice-header d-flex flex-wrap justify-content-between align-items-center gap-2">
-                                                                <div class="d-flex flex-wrap align-items-center gap-3">
-                                                                    <span><i class="bi bi-file-earmark-text text-secondary me-1"></i><strong>Bill:</strong> <?= htmlspecialchars($meta['bill_no']) ?></span>
-                                                                    <span><i class="bi bi-calendar3 text-secondary me-1"></i><strong>Date:</strong> <?= htmlspecialchars($meta['bill_date']) ?></span>
-                                                                    <span><i class="bi bi-building text-secondary me-1"></i><strong>Vendor:</strong> <?= htmlspecialchars($meta['vendor_name']) ?></span>
-                                                                    <?php if (!empty($meta['po_number'])): ?>
-                                                                        <span><i class="bi bi-receipt text-secondary me-1"></i><strong>PO:</strong> <?= htmlspecialchars($meta['po_number']) ?></span>
-                                                                    <?php endif; ?>
-                                                                </div>
-                                                                <span class="badge bg-white text-dark border" style="font-size: 0.75rem;">
-                                                                    <?= count($items) ?> Batch Record(s)
-                                                                </span>
-                                                            </div>
-
-                                                            <div class="table-responsive" style="overflow-x: visible;">
-                                                                <table class="table erp-subtable align-middle">
-                                                                    <thead>
-                                                                        <tr>
-                                                                            <th style="width: 50px;">#</th>
-                                                                            <th>Serial Number</th>
-                                                                            <th class="text-center">Proc. Year</th>
-                                                                            <th class="text-center">Total Qty</th>
-                                                                            <th class="text-center">Dispatched</th>
-                                                                            <th class="text-center">Remaining</th>
-                                                                            <th class="text-end">Unit Cost</th>
-                                                                            <th class="text-center">Status</th>
-                                                                            <th class="text-end pe-3">Actions</th>
-                                                                        </tr>
-                                                                    </thead>
-                                                                    <tbody>
-                                                                        <?php 
-                                                                            $subSl = 1;
-                                                                            foreach ($items as $row): 
-                                                                                $stockId = (int)$row['id'];
-                                                                                
-                                                                                $enc_stock_id = encrypt_id($stockId);
-                                                                                $enc_dispatch_id = !empty($row['last_dispatch_id']) ? encrypt_id($row['last_dispatch_id']) : '';
-
-                                                                                $calcRemaining = (int)$row['total_quantity'] - (int)$row['dispatched_qty'];
-                                                                            
-                                                                            if ($row['stock_type'] === 'serial') {
-                                                                                if ($row['status'] === 'dispatched') {
-                                                                                    $remainingQty = 0;
-                                                                                    $dynamicStatus = "dispatched";
-                                                                                } elseif ($row['status'] === 'disposed') {
-                                                                                    $remainingQty = 0;
-                                                                                    $dynamicStatus = "disposed";
-                                                                                } elseif ($row['status'] === 'maintenance') {
-                                                                                    $remainingQty = 0;
-                                                                                    $dynamicStatus = "maintenance";
-                                                                                } else {
-                                                                                    $remainingQty = 1;
-                                                                                    $dynamicStatus = "available";
-                                                                                }
-                                                                            } else {
-                                                                                if ($row['status'] === 'disposed') {
-                                                                                    $remainingQty = 0;
-                                                                                    $dynamicStatus = "disposed";
-                                                                                } else {
-                                                                                    $remainingQty = max(0, $calcRemaining);
-                                                                                    $dispatchedQty = (int)$row['dispatched_qty'];
-
-                                                                                    if ($remainingQty == 0) {
-                                                                                        $dynamicStatus = "dispatched";
-                                                                                    } elseif ($dispatchedQty > 0) {
-                                                                                        $dynamicStatus = "partial";
-                                                                                    } else {
-                                                                                        $dynamicStatus = "available";
-                                                                                    }
-                                                                                }
-                                                                            }
-
-                                                                            $costInfo = resolveRowCostDisplay($row, $comboRefs);
-                                                                        ?>
-                                                                            <tr id="row-<?= $stockId ?>" class="unit-data-row" data-status="<?= $dynamicStatus ?>">
-                                                                                <td class="text-muted"><?= $subSl++ ?></td>
-                                                                                <td class="fw-semibold text-dark">
-                                                                                    <?php if ($row['stock_type'] === 'serial'): ?>
-                                                                                        <span class="text-uppercase font-monospace" style="font-size: 0.9rem;"><?= htmlspecialchars($row['serial_number']) ?></span>
-                                                                                    <?php else: ?>
-                                                                                        <span class="text-muted fst-italic" style="font-size: 0.85rem;">Non-Serialized (Bulk)</span>
-                                                                                    <?php endif; ?>
-                                                                                </td>
-                                                                                <td class="text-center">
-                                                                                    <span class="text-dark fw-normal" style="font-size: 0.78rem;">
-                                                                                        <?= !empty($row['procurement_year']) ? htmlspecialchars($row['procurement_year']) : 'N/A' ?>
-                                                                                    </span>
-                                                                                </td>
-                                                                                <td class="text-center fw-semibold"><?= inr($row['total_quantity']) ?></td>
-                                                                                <td class="text-center text-danger fw-semibold"><?= inr($row['dispatched_qty']) ?></td>
-                                                                                <td class="text-center text-success fw-semibold"><?= inr($remainingQty) ?></td>
-                                                                                <td class="text-end fw-semibold">
-                                                                                    <div>₹<?= number_format((float)$costInfo['display_amount'], 2) ?></div>
-                                                                                    <?php if (!empty($costInfo['is_shared']) && !empty($costInfo['shared_with'])): ?>
-                                                                                        <div class="pc-cost-subtext">Shared w/ <?= htmlspecialchars($costInfo['shared_with']) ?></div>
-                                                                                    <?php endif; ?>
-                                                                                </td>
-                                                                                <td class="text-center">
-                                                                                    <?php if ($dynamicStatus === 'dispatched'): ?>
-                                                                                        <a href="dispatch_report.php?stock_id=<?= urlencode($enc_stock_id) ?>&dispatch_id=<?= urlencode($enc_dispatch_id) ?>" class="badge badge-erp bg-danger text-decoration-none">
-                                                                                            <i class="bi bi-truck me-1"></i> Dispatched
-                                                                                        </a>
-                                                                                    <?php elseif ($dynamicStatus === 'partial'): ?>
-                                                                                        <a href="dispatch_report.php?stock_id=<?= urlencode($enc_stock_id) ?>" class="badge badge-erp bg-warning text-dark text-decoration-none">
-                                                                                            Partially Dispatched (<?= $row['dispatched_qty'] ?>)
-                                                                                        </a>
-                                                                                    <?php elseif ($dynamicStatus === 'disposed'): ?>
-                                                                                        <span class="badge badge-erp bg-dark"><i class="bi bi-trash3 me-1"></i> Scrapped</span>
-                                                                                    <?php elseif ($dynamicStatus === 'maintenance'): ?>
-                                                                                        <span class="badge badge-erp bg-warning text-dark"><i class="bi bi-tools me-1"></i> Repair</span>
-                                                                                    <?php else: ?>
-                                                                                        <span class="badge badge-erp bg-success"><i class="bi bi-check-circle me-1"></i> Available</span>
-                                                                                    <?php endif; ?>
-                                                                                </td>
-                                                                                <td class="text-end pe-3">
-                                                                                <div class="d-inline-flex gap-1">
-                                                                                    <a href="edit_stock.php?id=<?= urlencode($enc_stock_id) ?>" class="action-btn-erp" title="Edit Record">
-                                                                                        <i class="bi bi-pencil-square"></i>
-                                                                                    </a>
-
-                                                                                    <?php if ($dynamicStatus === 'available' && (int)$row['dispatched_qty'] === 0): ?>
-                                                                                        <a href="delete_stock.php?id=<?= urlencode($enc_stock_id) ?>" 
-                                                                                        class="action-btn-erp text-danger delete-stock-trigger" 
-                                                                                        data-delete-url="delete_stock.php?id=<?= urlencode($enc_stock_id) ?>"
-                                                                                        data-stock-type="<?= $row['stock_type'] ?>"
-                                                                                        data-quantity="<?= $row['total_quantity'] ?>"
-                                                                                        data-identifier="<?= htmlspecialchars($row['serial_number'] ?? 'Bulk Batch (Bill: ' . $meta['bill_no'] . ')') ?>"
-                                                                                        title="Delete Record">
-                                                                                            <i class="bi bi-trash"></i>
-                                                                                        </a>
-                                                                                    <?php endif; ?>
-
-                                                                                    <?php if ($dynamicStatus === 'dispatched'): ?>
-                                                                                        <a href="#" class="action-btn-erp text-success" title="Move to E-Waste">
-                                                                                            <i class="bi bi-recycle"></i>
-                                                                                        </a>
-                                                                                    <?php endif; ?>
-                                                                                </div>
-                                                                            </td>
-                                                                            </tr>
-                                                                        <?php endforeach; ?>
-                                                                    </tbody>
-                                                                </table>
-                                                            </div>
-                                                        </div>
+                                                <?php if (!empty($legacyAssembledModels)): ?>
+                                                    <?php foreach ($legacyAssembledModels as $legacyInvoices): ?>
+                                                        <?php renderInvoiceBlocks($legacyInvoices, $comboRefs); ?>
                                                     <?php endforeach; ?>
                                                 <?php endif; ?>
                                             </div>
@@ -1580,7 +1506,7 @@ $(document).ready(function() {
             const rowText = $row.text().toLowerCase();
             const $invoiceHeader = $row.closest('.invoice-card-item').find('.invoice-header');
             const invoiceText = $invoiceHeader.length ? $invoiceHeader.text().toLowerCase() : '';
-            const $modelTitle = $row.closest('.asm-model-card').find('.item-accordion-btn');
+            const $modelTitle = $row.closest('.asm-model-card, .stock-model-card').find('> .accordion-header > .item-accordion-btn');
             const modelText = $modelTitle.length ? $modelTitle.text().toLowerCase() : '';
 
             const matchesStatus = (filterVal === 'all' || rowStatus === filterVal);
@@ -1605,7 +1531,7 @@ $(document).ready(function() {
         $('.item-accordion-card').each(function() {
             const $itemCard = $(this);
             const visibleInvoices = $itemCard.find('.invoice-card-item:not(.d-none)').length;
-            const $collapseElem = $itemCard.find('.accordion-collapse');
+            const $collapseElem = $itemCard.find('> .accordion-collapse');
             const $button = $itemCard.find('> .accordion-header > .accordion-button');
             
             if (visibleInvoices > 0) {

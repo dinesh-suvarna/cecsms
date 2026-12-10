@@ -148,6 +148,8 @@ if ($role === ROLE_SUPERADMIN) {
         /* --- MAIN CONTENT --- */
         .main-wrapper {
             margin-left: var(--sb-width);
+            min-width: 0;
+            overflow-x: clip;
             min-height: 100vh;
             padding: 1.25rem 1.75rem;
             font-size: 0.95rem;

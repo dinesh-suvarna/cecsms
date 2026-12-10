@@ -700,10 +700,15 @@ ob_start();
 }
 
 .invoice-block {
-    border: 1px solid var(--erp-border);
-    border-radius: 6px;
-    background: #ffffff;
-    margin-bottom: 0.85rem;
+    min-width: 0;
+    max-width: 100%;
+}
+
+.invoice-block .table-responsive {
+    display: block;
+    width: 100%;
+    max-width: 100%;
+    overflow-x: auto !important;
 }
 
 .invoice-header {
@@ -734,8 +739,13 @@ ob_start();
 }
 
 .erp-subtable td {
-    padding: 0.5rem 0.6rem;
-    vertical-align: middle;
+    padding: 0.45rem 0.5rem;
+}
+
+.pc-cost-subtext {
+    white-space: normal;
+    max-width: 190px;
+    margin-left: auto;
 }
 
 .erp-subtable th:nth-child(1), .erp-subtable td:nth-child(1) { width: 35px; text-align: center; }
@@ -997,7 +1007,7 @@ ob_start();
                                                                 <thead>
                                                                     <tr>
                                                                         <th style="width: 50px;">#</th>
-                                                                        <th>Serial Number / Tracking</th>
+                                                                        <th>Serial Number</th>
                                                                         <th class="text-center">Proc. Year</th>
                                                                         <th class="text-center">Total Qty</th>
                                                                         <th class="text-center">Dispatched</th>
@@ -1238,7 +1248,7 @@ ob_start();
                                                                                         <thead>
                                                                                             <tr>
                                                                                                 <th style="width: 50px;">#</th>
-                                                                                                <th>Serial Number / Tracking</th>
+                                                                                                <th>Serial Number</th>
                                                                                                 <th class="text-center">Proc. Year</th>
                                                                                                 <th class="text-center">Total Qty</th>
                                                                                                 <th class="text-center">Dispatched</th>
@@ -1311,8 +1321,8 @@ ob_start();
                                                                                                         <div class="pc-cost-subtext">
                                                                                                             PC: ₹<?= number_format((float)$costBreakdown['tower_cost'], 2) ?>
                                                                                                             <?php if ((float)$costBreakdown['per_pc_periph_cost'] > 0): ?>
-                                                                                                                + Periph/PC: ₹<?= number_format((float)$costBreakdown['per_pc_periph_cost'], 2) ?>
-                                                                                                                (max 1/PC<?= !empty($costBreakdown['has_surplus']) ? ', surplus excl.' : '' ?>)
+                                                                                                                + Periph: ₹<?= number_format((float)$costBreakdown['per_pc_periph_cost'], 2) ?>
+                                                                                                                <!-- (max 1/PC<?= !empty($costBreakdown['has_surplus']) ? ', surplus excl.' : '' ?>) -->
                                                                                                             <?php endif; ?>
                                                                                                         </div>
                                                                                                     </td>
@@ -1376,7 +1386,7 @@ ob_start();
                                                                     <thead>
                                                                         <tr>
                                                                             <th style="width: 50px;">#</th>
-                                                                            <th>Serial Number / Tracking</th>
+                                                                            <th>Serial Number</th>
                                                                             <th class="text-center">Proc. Year</th>
                                                                             <th class="text-center">Total Qty</th>
                                                                             <th class="text-center">Dispatched</th>

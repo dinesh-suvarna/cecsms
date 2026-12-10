@@ -7,7 +7,7 @@ $page_title = "Institution & Department Asset Registry";
 $page_icon  = "bi-bank";
 
 $role = $_SESSION['role'] ?? '';
-$division_id = $_SESSION['division_id'] ?? 0;
+$division_id = (int)($_SESSION['division_id'] ?? 0);
 
 /* ================= HELPERS ================= */
 function getAssetIcon(string $itemName, $category = '') {
@@ -15,7 +15,7 @@ function getAssetIcon(string $itemName, $category = '') {
     $cat  = strtolower($category);
     
     switch (true) {
-        case (strpos($name, 'computer') !== false || strpos($name, 'desktop') !== false || $cat === 'computer'):
+        case (strpos($name, 'computer') !== false || strpos($name, 'desktop') !== false || strpos($name, 'assembled') !== false || $cat === 'computer'):
             return 'bi-pc-display';
         case (strpos($name, 'laptop') !== false):
             return 'bi-laptop';
@@ -51,36 +51,93 @@ function getAssetIcon(string $itemName, $category = '') {
 }
 
 /* ================= FETCH DATA ================= */
-$query = "
-    SELECT 
-        da.id, da.division_asset_id, im.item_name, im.category, sd.serial_number, 
-        u.unit_name, u.unit_code,
-        d.division_name,
-        i.institution_name,
-        mo.model_name,
-        CONCAT_WS(' | ', mo.processor, mo.ram, CONCAT(mo.storage_size, ' ', mo.storage_type)) as full_config 
-    FROM division_assets da
-    JOIN dispatch_details dd ON dd.id = da.dispatch_detail_id
-    JOIN dispatch_master dm ON dm.id = dd.dispatch_id
-    JOIN stock_details sd ON sd.id = da.stock_detail_id
-    JOIN items_master im ON im.id = sd.stock_item_id
-    LEFT JOIN units u ON u.id = dm.unit_id
-    LEFT JOIN divisions d ON d.id = dm.division_id
-    LEFT JOIN institutions i ON i.id = d.institution_id
-    LEFT JOIN item_models mo ON sd.model_id = mo.id
-    WHERE da.status = 'assigned'
-";
+$divFilterSql = ($role !== 'SuperAdmin') ? " AND dm.division_id = $division_id" : "";
 
-if ($role !== 'SuperAdmin') { 
-    $query .= " AND dm.division_id = $division_id"; 
-}
-$query .= " ORDER BY i.institution_name ASC, d.division_name ASC, u.unit_code ASC, im.item_name ASC, da.division_asset_id ASC";
+$query = "
+    SELECT * FROM (
+        SELECT 
+            da.id,
+            da.division_asset_id,
+            COALESCE(im.item_name, 'Uncategorized Item') AS item_name,
+            COALESCE(im.category, 'Uncategorized') AS category,
+            sd.serial_number,
+            u.unit_name,
+            u.unit_code,
+            d.division_name,
+            i.institution_name,
+            mo.model_name,
+            CONCAT_WS(' | ', mo.processor, mo.ram, CONCAT(mo.storage_size, ' ', mo.storage_type)) AS full_config,
+            'stock' AS asset_source
+        FROM division_assets da
+        JOIN dispatch_details dd ON dd.id = da.dispatch_detail_id
+        JOIN dispatch_master dm ON dm.id = dd.dispatch_id
+        JOIN stock_details sd ON sd.id = da.stock_detail_id
+        JOIN items_master im ON im.id = sd.stock_item_id
+        LEFT JOIN units u ON u.id = dm.unit_id
+        LEFT JOIN divisions d ON d.id = dm.division_id
+        LEFT JOIN institutions i ON i.id = d.institution_id
+        LEFT JOIN item_models mo ON sd.model_id = mo.id
+        WHERE da.status = 'assigned'
+        {$divFilterSql}
+
+        UNION ALL
+
+        SELECT
+            ap.id,
+            COALESCE(NULLIF(TRIM(da_asm.division_asset_id), ''), ap.parent_asset_id) AS division_asset_id,
+            COALESCE(NULLIF(TRIM(im.item_name), ''), 'Assembled PC') AS item_name,
+            COALESCE(NULLIF(TRIM(im.category), ''), 'Computer') AS category,
+            ap.parent_asset_id AS serial_number,
+            u.unit_name,
+            u.unit_code,
+            d.division_name,
+            i.institution_name,
+            mo.model_name,
+            COALESCE(
+                NULLIF(
+                    (
+                        SELECT GROUP_CONCAT(
+                            CONCAT(apc.component_type, IF(apc.component_spec IS NOT NULL AND TRIM(apc.component_spec) <> '', CONCAT(' (', apc.component_spec, ')'), ''))
+                            ORDER BY apc.id ASC SEPARATOR ' | '
+                        )
+                        FROM assembled_pc_components apc
+                        WHERE apc.assembled_pc_id = ap.id AND apc.status = 'active'
+                    ),
+                    ''
+                ),
+                NULLIF(CONCAT_WS(' | ', mo.processor, mo.ram, CONCAT(mo.storage_size, ' ', mo.storage_type)), ''),
+                'Assembled PC Build'
+            ) AS full_config,
+            'assembled' AS asset_source
+        FROM assembled_pcs ap
+        LEFT JOIN dispatch_details dd ON dd.assembled_pc_id = ap.id
+        LEFT JOIN division_assets da_asm ON da_asm.dispatch_detail_id = dd.id AND da_asm.status = 'assigned'
+        INNER JOIN dispatch_master dm ON dm.id = COALESCE(ap.dispatch_id, dd.dispatch_id)
+        LEFT JOIN items_master im ON im.id = ap.item_master_id
+        LEFT JOIN item_models mo ON mo.id = ap.model_id
+        LEFT JOIN units u ON u.id = dm.unit_id
+        LEFT JOIN divisions d ON d.id = dm.division_id
+        LEFT JOIN institutions i ON i.id = d.institution_id
+        WHERE ap.status = 'dispatched'
+          AND ap.parent_asset_id IS NOT NULL
+          AND TRIM(ap.parent_asset_id) <> ''
+        {$divFilterSql}
+    ) combined_assets
+    ORDER BY institution_name ASC, division_name ASC, unit_code ASC, item_name ASC, division_asset_id ASC
+";
 
 $result = $conn->query($query);
 $institutions = [];
+$seenKeys = [];
 
 if ($result) {
     while ($row = $result->fetch_assoc()) {
+        $dedupeKey = ($row['asset_source'] ?? 'stock') . ':' . ($row['id'] ?? '') . ':' . ($row['division_asset_id'] ?? '');
+        if (isset($seenKeys[$dedupeKey])) {
+            continue;
+        }
+        $seenKeys[$dedupeKey] = true;
+
         $inst_name  = $row['institution_name'] ?? 'General Institution';
         $div_name   = $row['division_name'] ?? 'General Division';
         $unit_label = ($row['unit_code'] ? $row['unit_code'] . " - " : "") . ($row['unit_name'] ?? 'General/Unassigned');
@@ -558,7 +615,7 @@ function renderUnitsAccordion(array $units, string $prefix, string $inst_name, s
                                 <i class="bi <?= getAssetIcon($item_type, $first_asset['category'] ?? '') ?> fs-5 me-1 text-primary"></i>
                                 <span class="fw-bold text-dark me-2"><?= htmlspecialchars($item_type) ?></span>
                                 <span class="badge bg-white text-dark border fw-semibold me-2"><?= htmlspecialchars($model_name) ?></span>
-                                <span class="text-secondary small"><i class="bi bi-cpu me-1"></i><?= htmlspecialchars($full_config) ?></span>
+                                <!-- <span class="text-secondary small"><i class="bi bi-cpu me-1"></i><?= htmlspecialchars($full_config) ?></span> -->
                             </div>
                             <div>
                                 <span class="badge bg-secondary-subtle text-secondary-emphasis border fw-bold">Total: <?= count($grouped_items) ?></span>

@@ -478,16 +478,51 @@ ob_start();
                         <tbody>
                             <?php
                             $top_inst = $conn->query("
-                                SELECT i.institution_name, 
-                                SUM(dd.quantity) as total_assets,
-                                SUM(CASE WHEN im.category = 'Computer' THEN dd.quantity ELSE 0 END) as computer_count
-                                FROM dispatch_master dm
-                                JOIN institutions i ON dm.institution_id = i.id
-                                JOIN dispatch_details dd ON dm.id = dd.dispatch_id
-                                JOIN stock_details sd ON dd.stock_detail_id = sd.id
-                                JOIN items_master im ON sd.stock_item_id = im.id
-                                GROUP BY i.id 
-                                ORDER BY computer_count DESC LIMIT 5
+                                SELECT
+                                    t.institution_id,
+                                    t.institution_name,
+                                    SUM(t.qty) AS total_assets,
+                                    SUM(CASE WHEN LOWER(TRIM(COALESCE(t.category, ''))) = 'computer' OR t.is_assembled = 1 THEN t.qty ELSE 0 END) AS computer_count
+                                FROM (
+                                    SELECT
+                                        dm.institution_id,
+                                        i.institution_name,
+                                        dd.quantity AS qty,
+                                        im.category,
+                                        0 AS is_assembled
+                                    FROM dispatch_details dd
+                                    JOIN dispatch_master dm ON dd.dispatch_id = dm.id
+                                    JOIN institutions i ON dm.institution_id = i.id
+                                    JOIN stock_details sd ON dd.stock_detail_id = sd.id
+                                    JOIN items_master im ON sd.stock_item_id = im.id
+                                    WHERE dd.stock_detail_id IS NOT NULL
+
+                                    UNION ALL
+
+                                    SELECT
+                                        dm.institution_id,
+                                        i.institution_name,
+                                        COALESCE(dd_asm.asm_qty, 1) AS qty,
+                                        COALESCE(NULLIF(TRIM(im.category), ''), 'Computer') AS category,
+                                        1 AS is_assembled
+                                    FROM assembled_pcs ap
+                                    LEFT JOIN (
+                                        SELECT
+                                            assembled_pc_id,
+                                            MAX(dispatch_id) AS dispatch_id,
+                                            COALESCE(SUM(quantity), 1) AS asm_qty
+                                        FROM dispatch_details
+                                        WHERE assembled_pc_id IS NOT NULL
+                                        GROUP BY assembled_pc_id
+                                    ) dd_asm ON dd_asm.assembled_pc_id = ap.id
+                                    JOIN dispatch_master dm ON dm.id = COALESCE(ap.dispatch_id, dd_asm.dispatch_id)
+                                    JOIN institutions i ON dm.institution_id = i.id
+                                    LEFT JOIN items_master im ON ap.item_master_id = im.id
+                                    WHERE LOWER(TRIM(COALESCE(ap.status, ''))) = 'dispatched'
+                                ) t
+                                GROUP BY t.institution_id, t.institution_name
+                                ORDER BY computer_count DESC, total_assets DESC
+                                LIMIT 5
                             ");
                             if ($top_inst && $top_inst->num_rows > 0):
                                 while($row = $top_inst->fetch_assoc()):
